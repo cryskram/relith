@@ -1,10 +1,13 @@
 package indexer
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/git-pkgs/gitignore"
 )
 
 var skipDirs = map[string]bool{
@@ -33,9 +36,6 @@ var skipDirs = map[string]bool{
 	"coverage":     true,
 	".next":        true,
 	".nuxt":        true,
-	"generated":    true,
-	"tools":        true,
-	"scripts":      true,
 }
 
 var binaryExts = map[string]bool{
@@ -87,6 +87,7 @@ func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 		return nil, err
 	}
 
+	matcher := gitignore.New(rootPath)
 	var high, normal []FileInfo
 	err = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -97,15 +98,27 @@ func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 		if err != nil {
 			return nil
 		}
+		relSlash := filepath.ToSlash(rel)
 
 		if d.IsDir() {
 			base := filepath.Base(rel)
 			if skipDirs[base] {
 				return fs.SkipDir
 			}
+			if rel != "." {
+				if matcher.MatchPath(relSlash, true) {
+					return fs.SkipDir
+				}
+				if err := addNestedIgnoreFile(matcher, path, relSlash); err != nil {
+					return err
+				}
+			}
 			return nil
 		}
 
+		if matcher.MatchPath(relSlash, false) {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
@@ -135,12 +148,33 @@ func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 			RelPath:  rel,
 			FullPath: path,
 			Size:     info.Size(),
-			ModTime:  info.ModTime().Unix(),
+			ModTime:  info.ModTime().UnixNano(),
 		})
 		return nil
 	})
 
 	return append(high, normal...), err
+}
+
+func addNestedIgnoreFile(matcher *gitignore.Matcher, dir, relDir string) error {
+	ignorePath := filepath.Join(dir, ".gitignore")
+	info, err := os.Stat(ignorePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat ignore file %s: %w", ignorePath, err)
+	}
+	const maxIgnoreFileSize = 1 << 20
+	if info.Size() > maxIgnoreFileSize {
+		return fmt.Errorf("ignore file %s exceeds %d bytes", ignorePath, maxIgnoreFileSize)
+	}
+	patterns, err := os.ReadFile(ignorePath)
+	if err != nil {
+		return fmt.Errorf("read ignore file %s: %w", ignorePath, err)
+	}
+	matcher.AddPatterns(patterns, relDir)
+	return nil
 }
 
 func ReadFileContent(path string, maxSize int64) (string, error) {

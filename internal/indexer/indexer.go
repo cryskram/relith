@@ -179,6 +179,10 @@ func (idx *Indexer) IndexRepo(ctx context.Context, repoPath string, repoID int64
 				continue
 			}
 			work = append(work, res.work)
+			if res.work.unchanged {
+				result.FilesSkipped++
+				continue
+			}
 			result.FilesIndexed++
 			result.TotalChunks += len(res.work.chunks)
 		}
@@ -241,6 +245,17 @@ func (idx *Indexer) IndexRepo(ctx context.Context, repoPath string, repoID int64
 func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPath string) error {
 	idx.logger.Debug("index file", "path", relPath, "repo_id", repoID)
 
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", fullPath, err)
+	}
+	fileInfo := FileInfo{
+		RelPath:  relPath,
+		FullPath: fullPath,
+		Size:     info.Size(),
+		ModTime:  info.ModTime().UnixNano(),
+	}
+
 	q := idx.queries()
 	existing, err := q.GetDocumentByPath(ctx, db.GetDocumentByPathParams{
 		RepoID: repoID,
@@ -259,7 +274,7 @@ func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPa
 		return fmt.Errorf("get existing doc: %w", err)
 	}
 
-	prep, skipped, err := idx.prepareBatchWork(FileInfo{RelPath: relPath, FullPath: fullPath}, existing)
+	prep, skipped, err := idx.prepareBatchWork(fileInfo, existing)
 	if err != nil {
 		return err
 	}
@@ -291,7 +306,7 @@ func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPa
 			ID:       existingPtr.ID,
 			Size:     prep.size,
 			Hash:     hash,
-			ModTime:  time.Now(),
+			ModTime:  time.Unix(0, prep.modTime),
 			MimeType: sql.NullString{String: mimeStr, Valid: mimeStr != ""},
 			Language: sql.NullString{String: langStr, Valid: langStr != ""},
 		}); err != nil {
@@ -313,7 +328,7 @@ func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPa
 			Path:     relPath,
 			Size:     prep.size,
 			Hash:     hash,
-			ModTime:  time.Now(),
+			ModTime:  time.Unix(0, prep.modTime),
 			MimeType: sql.NullString{String: mimeStr, Valid: mimeStr != ""},
 			Language: sql.NullString{String: langStr, Valid: langStr != ""},
 		})
@@ -406,6 +421,18 @@ func (idx *Indexer) DeleteFile(ctx context.Context, repoID int64, relPath string
 
 	qtx := idx.queries().WithTx(tx)
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM graph_edges WHERE source_doc_id = ? OR target_doc_id = ?`, doc.ID, doc.ID); err != nil {
+		return fmt.Errorf("delete graph edges: %w", err)
+	}
+	if err := qtx.DeleteChunksByDoc(ctx, doc.ID); err != nil {
+		return fmt.Errorf("delete chunks: %w", err)
+	}
+	if err := qtx.DeleteSymbolsByDoc(ctx, doc.ID); err != nil {
+		return fmt.Errorf("delete symbols: %w", err)
+	}
+	if err := qtx.DeleteRefsByDoc(ctx, doc.ID); err != nil {
+		return fmt.Errorf("delete refs: %w", err)
+	}
 	if err := qtx.DeleteDocument(ctx, doc.ID); err != nil {
 		return fmt.Errorf("delete doc: %w", err)
 	}
@@ -434,14 +461,15 @@ func fastHashFile(path string) string {
 }
 
 type batchWork struct {
-	relPath  string
-	fullPath string
-	hash     string
-	chunks   []chunker.Chunk
-	refs     []Ref
-	lang     string
-	size     int64
-	modTime  int64
+	relPath   string
+	fullPath  string
+	hash      string
+	chunks    []chunker.Chunk
+	refs      []Ref
+	lang      string
+	size      int64
+	modTime   int64 // filesystem modification time in nanoseconds
+	unchanged bool
 }
 
 type batchJob struct {
@@ -457,7 +485,7 @@ type batchResult struct {
 }
 
 func (idx *Indexer) prepareBatchWork(fi FileInfo, existing db.Document) (batchWork, bool, error) {
-	if existing.Path != "" && existing.Size == fi.Size && existing.ModTime.Unix() == fi.ModTime {
+	if existing.Path != "" && existing.Size == fi.Size && existing.ModTime.UnixNano() == fi.ModTime {
 		return batchWork{}, true, nil
 	}
 
@@ -472,7 +500,12 @@ func (idx *Indexer) prepareBatchWork(fi FileInfo, existing db.Document) (batchWo
 
 	hash := fastHash(content)
 	if existing.Path != "" && existing.Hash == hash {
-		return batchWork{}, true, nil
+		return batchWork{
+			relPath:   fi.RelPath,
+			size:      fi.Size,
+			modTime:   fi.ModTime,
+			unchanged: true,
+		}, false, nil
 	}
 
 	lang := DetectLanguage(fi.RelPath)
@@ -518,6 +551,22 @@ func (idx *Indexer) writeBatch(
 
 	for _, w := range work {
 		existing := existingByPath[w.relPath]
+		if w.unchanged {
+			if existing.Path == "" {
+				return fmt.Errorf("unchanged file %s has no existing document", w.relPath)
+			}
+			if err := qtx.UpdateDocument(ctx, db.UpdateDocumentParams{
+				ID:       existing.ID,
+				Size:     w.size,
+				Hash:     existing.Hash,
+				ModTime:  time.Unix(0, w.modTime),
+				MimeType: existing.MimeType,
+				Language: existing.Language,
+			}); err != nil {
+				return fmt.Errorf("refresh metadata for %s: %w", w.relPath, err)
+			}
+			continue
+		}
 
 		mimeStr := ""
 		if w.lang != "" {
@@ -530,7 +579,7 @@ func (idx *Indexer) writeBatch(
 				ID:       existing.ID,
 				Size:     w.size,
 				Hash:     w.hash,
-				ModTime:  time.Unix(w.modTime, 0),
+				ModTime:  time.Unix(0, w.modTime),
 				MimeType: sql.NullString{String: mimeStr, Valid: mimeStr != ""},
 				Language: sql.NullString{String: w.lang, Valid: w.lang != ""},
 			}); err != nil {
@@ -552,7 +601,7 @@ func (idx *Indexer) writeBatch(
 				Path:     w.relPath,
 				Size:     w.size,
 				Hash:     w.hash,
-				ModTime:  time.Unix(w.modTime, 0),
+				ModTime:  time.Unix(0, w.modTime),
 				MimeType: sql.NullString{String: mimeStr, Valid: mimeStr != ""},
 				Language: sql.NullString{String: w.lang, Valid: w.lang != ""},
 			})
