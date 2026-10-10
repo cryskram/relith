@@ -85,13 +85,39 @@ def summarize(paths):
     return result
 
 
-def delta(control, treatment, key):
-    before = control["mean"][key]
-    after = treatment["mean"][key]
+def value_for_run(run, key):
+    return run["tokens"][key] if key in run["tokens"] else run[key]
+
+
+def delta(before, after):
     return {
         "absolute": after - before,
         "percent": ((after - before) / before * 100) if before else None,
     }
+
+
+def paired_deltas(control_runs, relith_runs):
+    metrics = (*USAGE_FIELDS, "cost", "turns", "assistant_messages")
+    pairs = []
+    for index, (control, relith) in enumerate(zip(control_runs, relith_runs), 1):
+        pairs.append({
+            "pair": index,
+            "control_file": control["file"],
+            "relith_file": relith["file"],
+            "deltas": {
+                key: delta(value_for_run(control, key), value_for_run(relith, key))
+                for key in metrics
+            },
+        })
+    mean = {}
+    for key in metrics:
+        absolute = [pair["deltas"][key]["absolute"] for pair in pairs]
+        percent = [pair["deltas"][key]["percent"] for pair in pairs if pair["deltas"][key]["percent"] is not None]
+        mean[key] = {
+            "absolute": statistics.mean(absolute) if absolute else 0,
+            "percent": statistics.mean(percent) if percent else None,
+        }
+    return {"pairs": pairs, "mean_delta": mean}
 
 
 def main():
@@ -99,16 +125,19 @@ def main():
     parser.add_argument("--control", nargs="+", required=True, help="Pi JSONL runs without Relith")
     parser.add_argument("--relith", nargs="+", required=True, help="Pi JSONL runs with Relith enabled")
     args = parser.parse_args()
+    if len(args.control) != len(args.relith):
+        parser.error("provide the same number of paired control and Relith runs in matching order")
 
     control = summarize(args.control)
     relith = summarize(args.relith)
     report = {
         "control": control,
         "with_relith": relith,
-        "delta_with_relith_minus_control": {
-            key: delta(control, relith, key)
+        "delta_of_means_with_relith_minus_control": {
+            key: delta(control["mean"][key], relith["mean"][key])
             for key in (*USAGE_FIELDS, "cost", "turns", "assistant_messages")
         },
+        "paired_comparison": paired_deltas(control["runs"], relith["runs"]),
     }
     print(json.dumps(report, indent=2, sort_keys=True))
 
