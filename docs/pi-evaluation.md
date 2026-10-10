@@ -103,3 +103,20 @@ Three matched tasks (six fresh `--no-session` requests) used `opencode-go/deepse
 Mean paired percentage deltas were +42.0% for total tokens and +24.1% for cost. Per-task total-token/cost deltas were: watcher **+62.1% / +32.0%**, shared notes **−2.3% / −6.2%**, and FTS cleanup **+66.2% / +46.6%**.
 
 **Usage and quality result:** no Relith tool call was observed in any treatment request; treatment used only Pi's `bash` and `read` tools. The answers were manually scored with the task rubric while condition labels were hidden: both conditions scored **18/18** total, with each task at 6/6 and no follow-up. Thus this run measured *direct tool availability without adoption*, not the benefit or cost of retrieved Relith context. The token/cost increase cannot be attributed to an executed Relith search; the sample is small and answer lengths/tool paths varied. Do not treat it as a product efficacy result. The next experiment needs to address invocation behavior before interpreting retrieval quality or cost.
+
+## Cross-project restricted-tool pair — 2026-10-11
+
+This one-pair diagnostic tested retrieval of VeriDB code from a fresh Pi session running in Querion. Relith indexed three local repos: Relith (125 files), Querion (56 files, 264 chunks), and VeriDB (53 files, 523 chunks). Both requests used `opencode-go/deepseek-v4.1-flash`, thinking `high`, the identical prompt, and the same attached Querion files (`src/lib/sync.ts`, `src/lib/redact.ts`, `src/app/api/sync/route.ts`). Both runs had the same `--tools` allowlist containing only `mcp__relith__search_code` and `mcp__relith__get_file_content`; the Relith server was disabled in control and enabled in treatment. No Bash, native file-reading, codemode, web, or edit tools were available. The temporary project config was restored after the pair; global Pi config was not changed.
+
+| One-run usage | Control | Relith enabled |
+|---|---:|---:|
+| Input tokens | 6,689 | 35,840 |
+| Cache-read tokens | 0 | 127,104 |
+| Output tokens | 477 | 6,354 |
+| Total tokens (includes cache reads) | 7,166 | 169,298 |
+| Provider-reported cost | $0.001290 | $0.009570 |
+| Relith calls | 0 | 11 `search_code`, 7 `get_file_content` |
+
+**Answer result:** the control returned serialized-looking tool-call markup as text and did not answer the comparison (0/6 on correctness, grounding, completeness). Treatment traced both implementations and scored 6/6 against those criteria. It located VeriDB's `runQuery` redaction, `RedactColumns` policy, and audit behavior, with citations to `internal/mcp/query_tools.go`, `internal/config/policy.go`, `internal/redact/redact.go`, and `internal/audit/audit.go`; Querion's attached source supported the other half. No follow-up was needed.
+
+This is a valid **tool-isolated retrieval diagnostic**, not a natural-workflow token-efficiency comparison: control had no local filesystem tools, while treatment spent 18 calls retrieving the missing cross-repo source. The treatment's first search used the display name `VeriDB` rather than the indexed repo name `veridb`, then broadened to `*` before later using the exact name; the tool call count includes that avoidable discovery overhead. `totalTokens` includes repeated cache-read context, so interpret it alongside cost and answer quality. The previous unrestricted control was invalid because Pi launched `relithmcp` through Bash; that bypass is documented above and those transcripts were discarded.
