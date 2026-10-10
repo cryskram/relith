@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -23,6 +24,8 @@ type Watcher struct {
 	repoID    int64
 	logger    *slog.Logger
 	cfg       config.WatcherConfig
+	ignoreMu  sync.RWMutex
+	ignore    *indexer.RepoIgnoreMatcher
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -40,6 +43,12 @@ func New(repoPath string, repoID int64, idx *indexer.Indexer, logger *slog.Logge
 }
 
 func (w *Watcher) Start(ctx context.Context) error {
+	matcher, err := indexer.NewRepoIgnoreMatcher(w.repoPath)
+	if err != nil {
+		return fmt.Errorf("ignore rules: %w", err)
+	}
+	w.ignore = matcher
+
 	fw, err := fsnotify.NewWatcher()
 	if err != nil {
 		return fmt.Errorf("fsnotify: %w", err)
@@ -131,6 +140,12 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 
 func (w *Watcher) handleChanges(paths []string) {
 	ctx := context.Background()
+	for _, relPath := range paths {
+		if filepath.Base(relPath) == ".gitignore" {
+			w.reindexAfterIgnoreChange(ctx)
+			return
+		}
+	}
 
 	for _, relPath := range paths {
 		fullPath := filepath.Join(w.repoPath, relPath)
@@ -168,8 +183,16 @@ func (w *Watcher) addTree(root string) error {
 			if err != nil {
 				return nil
 			}
-			if !strings.HasPrefix(rel, ".git") && rel != "." && w.shouldSkip(rel) {
+			if rel != "." && w.shouldSkip(rel) {
 				return filepath.SkipDir
+			}
+			if rel != "." {
+				matcher := w.ignoreMatcher()
+				if matcher != nil {
+					if err := matcher.EnterDirectory(filepath.ToSlash(rel)); err != nil {
+						return fmt.Errorf("load ignore rules for %s: %w", rel, err)
+					}
+				}
 			}
 			if err := w.fsWatcher.Add(path); err != nil {
 				w.logger.Warn("watch add dir failed", "err", err, "path", path)
@@ -180,27 +203,49 @@ func (w *Watcher) addTree(root string) error {
 }
 
 func (w *Watcher) shouldSkip(relPath string) bool {
-	parts := strings.Split(relPath, string(filepath.Separator))
-	for _, part := range parts {
-		if part == ".git" || strings.HasPrefix(part, ".") {
-			return true
-		}
-		if part == "node_modules" || part == "vendor" || part == "__pycache__" {
-			return true
-		}
-	}
-	if w.indexer == nil {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(w.repoPath, relPath))
+	fullPath := filepath.Join(w.repoPath, relPath)
+	info, err := os.Stat(fullPath)
 	if err != nil {
 		return false
 	}
-	if info.IsDir() {
+	base := filepath.Base(relPath)
+	if base == ".gitignore" {
 		return false
 	}
-	if info.Size() == 0 {
+	if base == ".git" || (strings.HasPrefix(base, ".") && !info.IsDir()) {
 		return true
 	}
-	return false
+	matcher := w.ignoreMatcher()
+	if matcher == nil {
+		return false
+	}
+	ignored, err := matcher.IsIgnored(filepath.ToSlash(relPath), info.IsDir())
+	if err != nil {
+		w.logger.Warn("match ignore rules", "err", err, "path", relPath)
+		return true
+	}
+	return ignored
+}
+
+func (w *Watcher) ignoreMatcher() *indexer.RepoIgnoreMatcher {
+	w.ignoreMu.RLock()
+	defer w.ignoreMu.RUnlock()
+	return w.ignore
+}
+
+func (w *Watcher) reindexAfterIgnoreChange(ctx context.Context) {
+	matcher, err := indexer.NewRepoIgnoreMatcher(w.repoPath)
+	if err != nil {
+		w.logger.Error("reload ignore rules", "err", err)
+		return
+	}
+	w.ignoreMu.Lock()
+	w.ignore = matcher
+	w.ignoreMu.Unlock()
+	if err := w.addTree(w.repoPath); err != nil {
+		w.logger.Warn("refresh watched directories", "err", err)
+	}
+	if _, err := w.indexer.IndexRepo(ctx, w.repoPath, w.repoID); err != nil {
+		w.logger.Error("reindex after ignore rules changed", "err", err)
+	}
 }

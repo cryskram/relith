@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -249,6 +250,12 @@ func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPa
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", fullPath, err)
 	}
+	baseName := strings.ToLower(filepath.Base(relPath))
+	ext := strings.ToLower(filepath.Ext(relPath))
+	tooLarge := idx.cfg.MaxFileSize > 0 && info.Size() > idx.cfg.MaxFileSize
+	if info.Size() == 0 || tooLarge || binaryExts[ext] || strings.HasPrefix(baseName, ".") {
+		return idx.DeleteFile(ctx, repoID, relPath)
+	}
 	fileInfo := FileInfo{
 		RelPath:  relPath,
 		FullPath: fullPath,
@@ -265,20 +272,33 @@ func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPa
 
 	var existingPtr *db.Document
 	if exists {
-		if existing.Hash == fastHashFile(fullPath) {
-			idx.logger.Debug("file unchanged, skipping", "path", relPath)
-			return nil
-		}
 		existingPtr = &existing
 	} else if err != sql.ErrNoRows {
 		return fmt.Errorf("get existing doc: %w", err)
 	}
 
-	prep, skipped, err := idx.prepareBatchWork(fileInfo, existing)
+	prep, skipped, err := idx.prepareChangedFileWork(fileInfo, existing)
 	if err != nil {
 		return err
 	}
 	if skipped {
+		return nil
+	}
+	if prep.unchanged {
+		if existingPtr == nil {
+			return fmt.Errorf("unchanged file %s has no existing document", relPath)
+		}
+		idx.logger.Debug("file unchanged, refreshing metadata", "path", relPath)
+		if err := q.UpdateDocument(ctx, db.UpdateDocumentParams{
+			ID:       existingPtr.ID,
+			Size:     prep.size,
+			Hash:     existingPtr.Hash,
+			ModTime:  time.Unix(0, prep.modTime),
+			MimeType: existingPtr.MimeType,
+			Language: existingPtr.Language,
+		}); err != nil {
+			return fmt.Errorf("refresh unchanged document metadata: %w", err)
+		}
 		return nil
 	}
 	hash := prep.hash
@@ -452,14 +472,6 @@ func fastHash(content string) string {
 	return fmt.Sprintf("%016x", h.Sum(nil))
 }
 
-func fastHashFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return fastHash(string(data))
-}
-
 type batchWork struct {
 	relPath   string
 	fullPath  string
@@ -485,7 +497,17 @@ type batchResult struct {
 }
 
 func (idx *Indexer) prepareBatchWork(fi FileInfo, existing db.Document) (batchWork, bool, error) {
-	if existing.Path != "" && existing.Size == fi.Size && existing.ModTime.UnixNano() == fi.ModTime {
+	return idx.prepareBatchWorkWithMetadataSkip(fi, existing, true)
+}
+
+func (idx *Indexer) prepareChangedFileWork(fi FileInfo, existing db.Document) (batchWork, bool, error) {
+	// A filesystem event requires checking the contents even if size and mtime match:
+	// filesystems with coarse timestamp resolution can preserve both across edits.
+	return idx.prepareBatchWorkWithMetadataSkip(fi, existing, false)
+}
+
+func (idx *Indexer) prepareBatchWorkWithMetadataSkip(fi FileInfo, existing db.Document, allowMetadataSkip bool) (batchWork, bool, error) {
+	if allowMetadataSkip && existing.Path != "" && existing.Size == fi.Size && existing.ModTime.UnixNano() == fi.ModTime {
 		return batchWork{}, true, nil
 	}
 

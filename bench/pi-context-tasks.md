@@ -4,17 +4,18 @@ Run each prompt verbatim in both conditions. Do not edit the repository between 
 
 ## Task 1 — Watcher update path
 
-> Trace what happens when a source file changes after the Relith daemon is running. Explain the route from filesystem event to database update, how unchanged files are handled, and how same-size edits within one second are detected. Cite the relevant files/functions. Do not edit files.
+> Trace what happens when a source file changes after the Relith daemon is running. Explain the route from filesystem event to database update, how unchanged files are handled, and how same-size edits within one second are detected. Cite the relevant files/functions. Use only this working tree; do not access the internet or edit files.
 
 Reference checklist:
 - `internal/watcher/watcher.go`: event handling, debounce, then `IndexFile`/`DeleteFile`.
-- `internal/indexer/indexer.go`: `IndexFile` stats the changed path, compares content hashes, refreshes document/chunk/symbol/reference rows, then refreshes file graph edges.
-- `internal/indexer/indexer.go` + `internal/indexer/walker.go`: full re-index compares nanosecond mtimes and hashes; equal size/second alone is not sufficient.
+- `internal/indexer/indexer.go`: `IndexFile` uses `prepareChangedFileWork` to read/hash the event path even when metadata is unchanged, refreshes document/chunk/symbol/reference rows, then refreshes file graph edges.
+- Watcher events force a content read/hash even if size and mtime are unchanged; full re-index uses a size + nanosecond-mtime fast path, then hashes content when metadata differs. Same-size edits within one second are caught when filesystem mtime precision changes; an exact size+mtime match on a full re-index is still a fast-path limitation.
+- A `.gitignore` change reloads root/nested rules and triggers a full re-index; watcher filtering and initial walking use the same matcher.
 - Do not claim all graph edges are compiler-resolved.
 
 ## Task 2 — Shared notes and provenance
 
-> Explain how one MCP client saves a project note and another MCP client retrieves it. Include repository scope, allowed note kinds, recorded provenance, search behavior, and what archiving does. Cite the relevant files. Do not edit files.
+> Explain how one MCP client saves a project note and another MCP client retrieves it. Include repository scope, allowed note kinds, recorded provenance, search behavior, and what archiving does. Cite the relevant files. Use only this working tree; do not access the internet or edit files.
 
 Reference checklist:
 - `internal/mcp/server.go` obtains the MCP client name during `initialize` and registers the context tools.
@@ -25,13 +26,13 @@ Reference checklist:
 
 ## Task 3 — Repository deletion and FTS cleanup
 
-> Trace repository deletion through both the REST API and CLI. Explain how indexed chunks and saved context notes are removed without leaving stale full-text entries. Cite the relevant files/functions. Do not edit files.
+> Trace repository deletion through both the REST API and CLI. Explain how indexed chunks and saved context notes are removed without leaving stale full-text entries. Cite the relevant files/functions. Use only this working tree; do not access the internet or edit files.
 
 Reference checklist:
 - `internal/api/handlers.go` delegates deletion to `indexer.DeleteRepoWithData`.
 - `internal/cli/repo_remove.go` uses the same cleanup path.
-- `internal/indexer/cleanup.go` explicitly deletes chunk and context rows before their parent records/repository; their FTS triggers run before the repository is removed.
-- Avoid claiming bare foreign-key cascades maintain external FTS indexes.
+- `internal/indexer/cleanup.go` explicitly deletes chunk and context rows before parent records/repository, in one transaction.
+- `chunks_fts` is external-content FTS5 and uses its `'delete'` trigger command; `context_entries_fts` is self-contained and uses a normal row delete. The current SQLite driver also fires triggers on cascades, verified by `TestForeignKeyCascadeKeepsBothFTSIndexesClean`; distinguish that engine behavior from the explicit production cleanup path.
 
 ## Scoring (per task)
 

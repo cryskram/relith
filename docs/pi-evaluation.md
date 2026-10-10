@@ -16,6 +16,19 @@ pi mcp add --local relith \
 pi mcp list
 ```
 
+For Pi, keep the server deferred but expose a small, useful core directly. Add this to the `relith` object in `.pi/mcp.json` (leave `archive_context` deferred):
+
+```json
+"toolExposure": {
+  "search_code": "direct",
+  "trace_context": "direct",
+  "get_file_content": "direct",
+  "find_symbol": "direct",
+  "search_context": "direct",
+  "save_context": "direct"
+}
+```
+
 Project MCP configuration is trust-gated. Approve this repository in Pi before expecting the local server to load. `deferred` exposure lets Pi discover only the tools it needs instead of putting every Relith schema in every model request. Verify the connection with `pi mcp list` and `/mcp`; the MCP process uses Relith's configured local SQLite data directory.
 
 Before the benchmark, ensure the Relith index is current:
@@ -31,7 +44,7 @@ Use one pinned Pi model and thinking level for all runs. Use the exact same prom
 
 - **Control:** disable only the `relith` project MCP entry in `/mcp` (or set that entry's `enabled` to `false`) and run the task using Pi's normal tools.
 - **Treatment:** enable `relith` and rerun the identical prompt. Let Pi choose whether and how to use it; do not force extra context into the prompt.
-- Keep any other Pi settings and MCP servers identical in both conditions. If another server can answer the same code questions, disable it in both arms or document it as a confounder.
+- Keep any other Pi settings and MCP servers identical in both conditions. If another server can answer the same code questions, disable it in both arms or document it as a confounder. For repository-only tasks, exclude web tools from both arms so internet retrieval does not contaminate the comparison.
 - Run the prompts in [`../bench/pi-context-tasks.md`](../bench/pi-context-tasks.md). Start with one paired run per task; repeat pairs if the first result is noisy and the additional model calls are acceptable.
 
 Pi's JSON event mode provides provider-reported usage without requiring us to scrape private session history. Example for one task (repeat with a different task prompt):
@@ -39,8 +52,9 @@ Pi's JSON event mode provides provider-reported usage without requiring us to sc
 ```bash
 mkdir -p /tmp/relith-pi-eval
 pi --mode json --no-session --approve \
+  --exclude-tools web_search,fetch_content,source_check \
   --model "$PI_EVAL_MODEL" --thinking "$PI_EVAL_THINKING" \
-  "Trace what happens when a source file changes after the Relith daemon is running. Explain the route from filesystem event to database update, how unchanged files are handled, and how same-size edits within one second are detected. Cite the relevant files/functions. Do not edit files." \
+  "Trace what happens when a source file changes after the Relith daemon is running. Explain the route from filesystem event to database update, how unchanged files are handled, and how same-size edits within one second are detected. Cite the relevant files/functions. Use only this working tree; do not access the internet or edit files." \
   > /tmp/relith-pi-eval/control-1.jsonl 2> /tmp/relith-pi-eval/control-1.stderr
 ```
 
@@ -56,11 +70,11 @@ python3 bench/pi-usage-report.py \
   --relith /tmp/relith-pi-eval/relith-1.jsonl
 ```
 
-The report includes means across supplied runs for:
+Pass control and treatment logs in matching task/order. The report includes means across supplied runs plus per-pair and mean paired deltas for:
 
 - Provider-reported input, output, cache-read, cache-write, total tokens, and cost.
 - Assistant turns and tool-call counts/names (arguments and tool results are not emitted).
-- Absolute and percentage deltas, **with Relith minus control**.
+- Absolute and percentage deltas, **with Relith minus control**, both for aggregate means and for each paired task.
 
 For nested usage such as compaction summaries, the report includes provider usage exposed in Pi's `compaction_end` event. `totalTokens` and cache fields are provider-reported; compare both token counts and cost, and do not add `reasoning` again if a provider includes it in `output`.
 

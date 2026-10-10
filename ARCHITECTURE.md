@@ -295,15 +295,15 @@ One watcher per repo, its debounce window comes from `watcher.debounce`.
 Filesystem change (editor saves)
        │
        ▼
-   fsnotify event
+   fsnotify event → ignore matcher (`.gitignore`, hidden/dependency/build rules)
        │
        ▼
    Debouncer (coalesces within configurable window)
        │
-       ▼
-   Indexer.IndexFile(): compute hash, if changed, update document + chunks
-   or
-   Indexer.DeleteFile(): if file no longer exists, remove document + chunks
+       ├── `.gitignore` changed → reload rules + full IndexRepo pass
+       ├── file changed → Indexer.IndexFile(): hash contents even when size/mtime match;
+       │                    update document/chunks/symbols/refs + graph when changed
+       └── file removed/emptied → Indexer.DeleteFile(): explicitly clean FTS + graph rows
 ```
 
 ## 5. Component Interactions
@@ -454,11 +454,11 @@ CREATE INDEX idx_graph_edges_repo_id ON graph_edges(repo_id);
 - **`documents` table (not `files`)**: Named `documents` to avoid confusion with filesystem files and to leave room for non-file documents in the future (e.g., documentation pages).
 - **`symbols` + `refs` separate**: Symbol extraction captures definitions; ref extraction captures references. The graph engine joins them on `name` to find co-occurrence. The `symbol_freq` CTE filters names appearing in more than 20 docs to avoid combinatorial explosion (critical for large C/C++ repos).
 - **`graph_edges` pre-computed**: The dependency graph is computed during `BuildGraphForRepo` and stored in `graph_edges`. The API reads from this table rather than re-running the expensive `refs JOIN symbols` query. Two edge kinds: `import` (explicit imports in Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP) and `references` (co-occurrence via refs/symbols join).
-- **FTS deletion**: FTS5 triggers are not a substitute for explicit cleanup when rows are removed by foreign-key cascade. `DeleteDocuments`, `DeleteFile`, and `DeleteRepoWithData` remove indexed rows in dependency order; context-entry cleanup also fires its own FTS triggers before repository deletion.
+- **FTS deletion**: `DeleteDocuments`, `DeleteFile`, and `DeleteRepoWithData` explicitly delete indexed child rows in dependency order and in one transaction. The current SQLite driver also fires the FTS delete triggers on foreign-key cascades (covered by `TestForeignKeyCascadeKeepsBothFTSIndexesClean`); the explicit production path makes ordering and trigger behavior deterministic rather than relying on that engine behavior.
 
 ### v0.8 Shared Context Notes
 
-Migration `00007_context_entries.sql` adds a separate `context_entries` table scoped by `repo_id`, with `kind` (`decision`, `convention`, `gotcha`, `fact`), title/content, optional repository-relative path and source citation, client-provided author, active/archived state, and timestamps. `context_entries_fts` has insert/update/delete triggers for lexical retrieval. Notes are deliberately separate from indexed files and are not automatically generated from agent conversations. `internal/contextstore` owns validation and save/search/archive operations; repository cleanup explicitly removes notes before deleting their FTS rows.
+Migration `00007_context_entries.sql` adds a separate `context_entries` table scoped by `repo_id`, with `kind` (`decision`, `convention`, `gotcha`, `fact`), title/content, optional repository-relative path and source citation, client-provided author, active/archived state, and timestamps. `context_entries_fts` has insert/update/delete triggers for lexical retrieval. Notes are deliberately separate from indexed files and are not automatically generated from agent conversations. `internal/contextstore` owns validation and save/search/archive operations; repository cleanup deletes notes explicitly so their FTS triggers run in the same transaction.
 
 ## 7. API Design
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cryskram/relith/internal/config"
+	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/testutil"
 )
@@ -152,6 +153,73 @@ func TestIndexFileStoresCurrentSizeAndContent(t *testing.T) {
 	}
 }
 
+func TestIndexFileDetectsSameSizeChangeWithUnchangedMtime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "main.go")
+	before := "package main\nfunc alpha() {}\n"
+	after := "package main\nfunc bravo() {}\n"
+	if len(before) != len(after) {
+		t.Fatal("test contents must have equal size")
+	}
+	mtime := time.Date(2026, 1, 2, 3, 4, 5, 100_000_000, time.UTC)
+	writeFileWithModTime(t, path, before, mtime)
+
+	fixture := testutil.NewDB(t)
+	repo := fixture.CreateRepo(root, "watcher-same-mtime")
+	idx := New(fixture.SQL, testutil.DiscardLogger(), config.IndexerConfig{Concurrency: 1, MaxFileSize: 1 << 20})
+	if _, err := idx.IndexRepo(context.Background(), root, repo.ID); err != nil {
+		t.Fatalf("initial index: %v", err)
+	}
+
+	writeFileWithModTime(t, path, after, mtime)
+	if err := idx.IndexFile(context.Background(), repo.ID, "main.go", path); err != nil {
+		t.Fatalf("index changed file: %v", err)
+	}
+	doc, err := fixture.Queries().GetDocumentByPath(context.Background(), db.GetDocumentByPathParams{
+		RepoID: repo.ID,
+		Path:   "main.go",
+	})
+	if err != nil {
+		t.Fatalf("get indexed document: %v", err)
+	}
+	chunks, err := fixture.Queries().ListChunks(context.Background(), doc.ID)
+	if err != nil {
+		t.Fatalf("list chunks: %v", err)
+	}
+	var content strings.Builder
+	for _, chunk := range chunks {
+		content.WriteString(chunk.Content)
+	}
+	if !strings.Contains(content.String(), "bravo") || strings.Contains(content.String(), "alpha") {
+		t.Fatalf("watcher index kept stale content for an unchanged mtime: %q", content.String())
+	}
+}
+
+func TestIndexFileDeletesDocumentWhenFileBecomesEmpty(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "main.go")
+	writeFileWithModTime(t, path, "package main\nfunc existing() {}\n", time.Now())
+
+	fixture := testutil.NewDB(t)
+	repo := fixture.CreateRepo(root, "watcher-empty-file")
+	idx := New(fixture.SQL, testutil.DiscardLogger(), config.IndexerConfig{Concurrency: 1, MaxFileSize: 1 << 20})
+	if _, err := idx.IndexRepo(context.Background(), root, repo.ID); err != nil {
+		t.Fatalf("initial index: %v", err)
+	}
+
+	writeFileWithModTime(t, path, "", time.Now().Add(time.Second))
+	if err := idx.IndexFile(context.Background(), repo.ID, "main.go", path); err != nil {
+		t.Fatalf("index empty file: %v", err)
+	}
+	var remaining int
+	if err := fixture.SQL.QueryRowContext(context.Background(), `SELECT count(*) FROM documents WHERE repo_id = ? AND path = ?`, repo.ID, "main.go").Scan(&remaining); err != nil {
+		t.Fatalf("count indexed document: %v", err)
+	}
+	if remaining != 0 {
+		t.Errorf("empty file remains indexed: %d documents", remaining)
+	}
+}
+
 func TestDeleteFileRemovesFullTextRows(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "main.go")
@@ -173,6 +241,50 @@ func TestDeleteFileRemovesFullTextRows(t *testing.T) {
 	}
 	if remaining != 0 {
 		t.Errorf("stale full-text matches after delete = %d, want 0", remaining)
+	}
+}
+
+func TestForeignKeyCascadeKeepsBothFTSIndexesClean(t *testing.T) {
+	fixture := testutil.NewDB(t)
+	repo := fixture.CreateRepo("/tmp/cascade-fts", "cascade-fts")
+	doc := fixture.CreateDocument(repo.ID, "main.go", "Go")
+	fixture.CreateChunk(doc.ID, 0, "uniqueCascadeChunkMarker")
+	if _, err := contextstore.New(fixture.SQL).Save(context.Background(), contextstore.SaveRequest{
+		RepoID: repo.ID, RepoName: repo.Name, Kind: "fact", Title: "Cascade marker",
+		Content: "uniqueCascadeContextMarker",
+	}); err != nil {
+		t.Fatalf("save context entry: %v", err)
+	}
+
+	for table, token := range map[string]string{
+		"chunks_fts":          "uniqueCascadeChunkMarker",
+		"context_entries_fts": "uniqueCascadeContextMarker",
+	} {
+		var count int
+		query := `SELECT count(*) FROM ` + table + ` WHERE ` + table + ` MATCH ?`
+		if err := fixture.SQL.QueryRowContext(context.Background(), query, token).Scan(&count); err != nil {
+			t.Fatalf("count initial %s matches: %v", table, err)
+		}
+		if count != 1 {
+			t.Fatalf("initial %s match count = %d, want 1", table, count)
+		}
+	}
+
+	if _, err := fixture.SQL.ExecContext(context.Background(), `DELETE FROM repositories WHERE id = ?`, repo.ID); err != nil {
+		t.Fatalf("delete repository by cascade: %v", err)
+	}
+	for table, token := range map[string]string{
+		"chunks_fts":          "uniqueCascadeChunkMarker",
+		"context_entries_fts": "uniqueCascadeContextMarker",
+	} {
+		var count int
+		query := `SELECT count(*) FROM ` + table + ` WHERE ` + table + ` MATCH ?`
+		if err := fixture.SQL.QueryRowContext(context.Background(), query, token).Scan(&count); err != nil {
+			t.Fatalf("count post-cascade %s matches: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("stale %s matches after repository cascade = %d, want 0", table, count)
+		}
 	}
 }
 

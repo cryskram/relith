@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/git-pkgs/gitignore"
 )
@@ -81,13 +82,86 @@ var highValueFiles = map[string]bool{
 	"pyproject.toml": true,
 }
 
+type RepoIgnoreMatcher struct {
+	mu         sync.Mutex
+	root       string
+	matcher    *gitignore.Matcher
+	loadedDirs map[string]struct{}
+}
+
+func NewRepoIgnoreMatcher(rootPath string) (*RepoIgnoreMatcher, error) {
+	rootPath, err := filepath.Abs(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	return &RepoIgnoreMatcher{
+		root:       rootPath,
+		matcher:    gitignore.New(rootPath),
+		loadedDirs: map[string]struct{}{".": {}},
+	}, nil
+}
+
+// IsIgnored applies root and nested .gitignore rules plus Relith's default
+// dependency/build-directory skips. Paths are relative to the repository root.
+func (m *RepoIgnoreMatcher) IsIgnored(relPath string, isDir bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	relPath = filepath.ToSlash(filepath.Clean(relPath))
+	if relPath == "." {
+		return false, nil
+	}
+	if isDir && skipDirs[filepath.Base(relPath)] {
+		return true, nil
+	}
+
+	parts := strings.Split(relPath, "/")
+	for i := 1; i < len(parts); i++ {
+		dir := strings.Join(parts[:i], "/")
+		if skipDirs[filepath.Base(dir)] || m.matcher.MatchPath(dir, true) {
+			return true, nil
+		}
+		if _, loaded := m.loadedDirs[dir]; loaded {
+			continue
+		}
+		if err := addNestedIgnoreFile(m.matcher, filepath.Join(m.root, filepath.FromSlash(dir)), dir); err != nil {
+			return false, err
+		}
+		m.loadedDirs[dir] = struct{}{}
+	}
+	return m.matcher.MatchPath(relPath, isDir), nil
+}
+
+// EnterDirectory loads ignore rules for a directory after its parent rules
+// have established that the directory itself is included.
+func (m *RepoIgnoreMatcher) EnterDirectory(relPath string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	relPath = filepath.ToSlash(filepath.Clean(relPath))
+	if relPath == "." {
+		return nil
+	}
+	if _, loaded := m.loadedDirs[relPath]; loaded {
+		return nil
+	}
+	if err := addNestedIgnoreFile(m.matcher, filepath.Join(m.root, filepath.FromSlash(relPath)), relPath); err != nil {
+		return err
+	}
+	m.loadedDirs[relPath] = struct{}{}
+	return nil
+}
+
 func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 	rootPath, err := filepath.Abs(rootPath)
 	if err != nil {
 		return nil, err
 	}
 
-	matcher := gitignore.New(rootPath)
+	matcher, err := NewRepoIgnoreMatcher(rootPath)
+	if err != nil {
+		return nil, err
+	}
 	var high, normal []FileInfo
 	err = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -101,22 +175,24 @@ func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 		relSlash := filepath.ToSlash(rel)
 
 		if d.IsDir() {
-			base := filepath.Base(rel)
-			if skipDirs[base] {
+			ignored, err := matcher.IsIgnored(relSlash, true)
+			if err != nil {
+				return err
+			}
+			if ignored {
 				return fs.SkipDir
 			}
-			if rel != "." {
-				if matcher.MatchPath(relSlash, true) {
-					return fs.SkipDir
-				}
-				if err := addNestedIgnoreFile(matcher, path, relSlash); err != nil {
-					return err
-				}
+			if err := matcher.EnterDirectory(relSlash); err != nil {
+				return err
 			}
 			return nil
 		}
 
-		if matcher.MatchPath(relSlash, false) {
+		ignored, err := matcher.IsIgnored(relSlash, false)
+		if err != nil {
+			return err
+		}
+		if ignored {
 			return nil
 		}
 		info, err := d.Info()

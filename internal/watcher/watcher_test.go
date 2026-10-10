@@ -1,9 +1,18 @@
 package watcher
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/cryskram/relith/internal/config"
+	"github.com/cryskram/relith/internal/indexer"
+	"github.com/cryskram/relith/internal/testutil"
 )
 
 func TestDebouncer_FiresAfterInterval(t *testing.T) {
@@ -88,7 +97,93 @@ func TestDebouncer_EmptyFire(t *testing.T) {
 	d.fire()
 }
 
+func TestIgnoreRuleChangeReindexesRepo(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("src/\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "src", "main.go")
+	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("package main\nfunc main() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	fixture := testutil.NewDB(t)
+	repo := fixture.CreateRepo(root, "ignore-reload")
+	idx := indexer.New(fixture.SQL, testutil.DiscardLogger(), config.IndexerConfig{Concurrency: 1, MaxFileSize: 1 << 20})
+	if _, err := idx.IndexRepo(context.Background(), root, repo.ID); err != nil {
+		t.Fatalf("initial index: %v", err)
+	}
+	var count int
+	if err := fixture.SQL.QueryRowContext(context.Background(), `SELECT count(*) FROM documents WHERE repo_id = ?`, repo.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("initially ignored directory has %d indexed files, want 0", count)
+	}
+
+	fsWatcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fsWatcher.Close()
+	matcher, err := indexer.NewRepoIgnoreMatcher(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(root, repo.ID, idx, testutil.DiscardLogger(), config.WatcherConfig{})
+	w.fsWatcher = fsWatcher
+	w.ignore = matcher
+	if err := w.addTree(root); err != nil {
+		t.Fatalf("watch initial tree: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	w.handleChanges([]string{".gitignore"})
+	if err := fixture.SQL.QueryRowContext(context.Background(), `SELECT count(*) FROM documents WHERE repo_id = ? AND path = ?`, repo.ID, "src/main.go").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("file was not indexed after ignore rule removal: document count = %d", count)
+	}
+}
+
 func TestShouldSkip(t *testing.T) {
+	root := t.TempDir()
+	contents := map[string]string{
+		".git/config":               "git internals",
+		".gitignore":                "ignored.go\n",
+		"main.go":                   "package main",
+		"ignored.go":                "package ignored",
+		"src/.gitignore":            "*.ignored\n",
+		"src/.hidden":               "hidden",
+		"src/temporary.ignored":     "ignored by nested rule",
+		"src/util.go":               "package src",
+		".github/workflows/ci.yml":  "name: ci",
+		"node_modules/pkg/index.js": "module.exports = {}",
+		"vendor/pkg/main.go":        "package pkg",
+		"empty.go":                  "",
+	}
+	for relPath, content := range contents {
+		fullPath := filepath.Join(root, relPath)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matcher, err := indexer.NewRepoIgnoreMatcher(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := New(root, 1, nil, testutil.DiscardLogger(), config.WatcherConfig{})
+	w.ignore = matcher
+
 	tests := []struct {
 		path string
 		skip bool
@@ -99,16 +194,14 @@ func TestShouldSkip(t *testing.T) {
 		{"node_modules/pkg/index.js", true},
 		{"vendor/pkg/main.go", true},
 		{"src/util.go", false},
+		{"ignored.go", true},
+		{"src/temporary.ignored", true},
+		{".github/workflows/ci.yml", false},
+		{"empty.go", false},
+		{".gitignore", false},
 	}
-
-	w := &Watcher{
-		repoPath: "/test",
-		indexer:  nil,
-	}
-
 	for _, tc := range tests {
-		got := w.shouldSkip(tc.path)
-		if got != tc.skip {
+		if got := w.shouldSkip(tc.path); got != tc.skip {
 			t.Errorf("shouldSkip(%q) = %v, want %v", tc.path, got, tc.skip)
 		}
 	}
