@@ -86,3 +86,19 @@ Score answer correctness, grounding, and completeness using the rubric in the ta
 - With Relith, Pi may make more or fewer tool calls, and the deferred server/tool descriptions may add prompt overhead. That overhead is part of the real workflow and should be measured, not subtracted away.
 - This v0.8 test evaluates lexical search, heuristics, source navigation, and explicit notes. It does **not** evaluate v0.9 semantic retrieval.
 - Compare answers against the task reference checklists, preferably without seeing the condition first. Record misses and false claims as well as token deltas.
+
+## Direct-exposure diagnostic — 2026-10-10
+
+Three matched tasks (six fresh `--no-session` requests) used `opencode-go/deepseek-v4.1-flash`, thinking `high`, and the same prompts/working tree. The only intended condition change was the project-local Relith server: disabled in control, enabled with `search_code`, `trace_context`, `get_file_content`, `find_symbol`, `search_context`, and `save_context` directly exposed in treatment. The CLI denylist excluded web/search-fetch and editing tools in both arms and named the dummy/VeriDB MCP tools as well. Pi logged generic `codemode` wrapper calls in control tasks 1 and 3; the JSONL report does not disaggregate nested calls, so tool-path comparisons should be interpreted conservatively.
+
+| Provider-reported mean per task | Control | Relith enabled | Delta |
+|---|---:|---:|---:|
+| Input tokens | 26,072 | 29,401 | +12.8% |
+| Cache-read tokens | 196,309 | 297,813 | +51.7% |
+| Output tokens | 6,015 | 8,323 | +38.4% |
+| Total tokens (includes cache reads) | 228,397 | 335,538 | +46.9% |
+| Provider-reported cost | $0.008109 | $0.010298 | +27.0% |
+
+Mean paired percentage deltas were +42.0% for total tokens and +24.1% for cost. Per-task total-token/cost deltas were: watcher **+62.1% / +32.0%**, shared notes **−2.3% / −6.2%**, and FTS cleanup **+66.2% / +46.6%**.
+
+**Usage and quality result:** no Relith tool call was observed in any treatment request; treatment used only Pi's `bash` and `read` tools. The answers were manually scored with the task rubric while condition labels were hidden: both conditions scored **18/18** total, with each task at 6/6 and no follow-up. Thus this run measured *direct tool availability without adoption*, not the benefit or cost of retrieved Relith context. The token/cost increase cannot be attributed to an executed Relith search; the sample is small and answer lengths/tool paths varied. Do not treat it as a product efficacy result. The next experiment needs to address invocation behavior before interpreting retrieval quality or cost.
