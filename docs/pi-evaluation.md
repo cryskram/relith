@@ -45,6 +45,7 @@ Use one pinned Pi model and thinking level for all runs. Use the exact same prom
 - **Control:** disable only the `relith` project MCP entry in `/mcp` (or set that entry's `enabled` to `false`) and run the task using Pi's normal tools.
 - **Treatment:** enable `relith` and rerun the identical prompt. Let Pi choose whether and how to use it; do not force extra context into the prompt.
 - Keep any other Pi settings and MCP servers identical in both conditions. If another server can answer the same code questions, disable it in both arms or document it as a confounder. For repository-only tasks, exclude web tools from both arms so internet retrieval does not contaminate the comparison.
+- **A disabled MCP server is not a filesystem sandbox.** If a control prompt must not use Relith, an unrestricted `bash` tool can still start `relithmcp` directly or inspect indexed sibling repos. For cross-project comparisons, enforce filesystem isolation for the control (not just `enabled: false` or `--exclude-tools`), and inspect tool arguments/results for bypasses before scoring it.
 - Run the prompts in [`../bench/pi-context-tasks.md`](../bench/pi-context-tasks.md). Start with one paired run per task; repeat pairs if the first result is noisy and the additional model calls are acceptable.
 
 Pi's JSON event mode provides provider-reported usage without requiring us to scrape private session history. Example for one task (repeat with a different task prompt):
