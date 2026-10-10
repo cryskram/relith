@@ -3,11 +3,13 @@ package mcp
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/indexer"
 	"github.com/cryskram/relith/internal/reasoning"
@@ -715,6 +717,76 @@ func (s *Server) handleListRepos(ctx context.Context, params map[string]any) Cal
 	}
 
 	return s.textContent(sb.String())
+}
+
+func (s *Server) handleSaveContext(ctx context.Context, params map[string]any) CallToolResult {
+	repoName := strParam(params, "repo_name")
+	kind := strParam(params, "kind")
+	title := strParam(params, "title")
+	content := strParam(params, "content")
+	if repoName == "" || kind == "" || title == "" || content == "" {
+		return s.errorContent("repo_name, kind, title, and content are required")
+	}
+
+	repo, err := s.findRepo(ctx, repoName)
+	if err != nil {
+		return s.errorContent(err.Error())
+	}
+	entry, err := s.contextStore.Save(ctx, contextstore.SaveRequest{
+		RepoID:   repo.ID,
+		RepoName: repo.Name,
+		Kind:     kind,
+		Title:    title,
+		Content:  content,
+		Path:     strParam(params, "path"),
+		Source:   strParam(params, "source"),
+		Author:   s.clientName,
+	})
+	if err != nil {
+		return s.errorContent(fmt.Sprintf("save context: %v", err))
+	}
+	data, err := json.MarshalIndent(entry, "", "  ")
+	if err != nil {
+		return s.errorContent(fmt.Sprintf("encode saved context: %v", err))
+	}
+	return s.textContent(string(data))
+}
+
+func (s *Server) handleSearchContext(ctx context.Context, params map[string]any) CallToolResult {
+	repoName := strParam(params, "repo_name")
+	query := strParam(params, "query")
+	if repoName == "" || query == "" {
+		return s.errorContent("repo_name and query are required")
+	}
+	repo, err := s.findRepo(ctx, repoName)
+	if err != nil {
+		return s.errorContent(err.Error())
+	}
+	entries, err := s.contextStore.Search(ctx, repo.ID, query, intParam(params, "max_results", contextstore.DefaultSearchLimit))
+	if err != nil {
+		return s.errorContent(fmt.Sprintf("search context: %v", err))
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return s.errorContent(fmt.Sprintf("encode context search: %v", err))
+	}
+	return s.textContent(string(data))
+}
+
+func (s *Server) handleArchiveContext(ctx context.Context, params map[string]any) CallToolResult {
+	repoName := strParam(params, "repo_name")
+	entryID := intParam(params, "id", 0)
+	if repoName == "" || entryID <= 0 {
+		return s.errorContent("repo_name and positive id are required")
+	}
+	repo, err := s.findRepo(ctx, repoName)
+	if err != nil {
+		return s.errorContent(err.Error())
+	}
+	if err := s.contextStore.Archive(ctx, repo.ID, int64(entryID)); err != nil {
+		return s.errorContent(fmt.Sprintf("archive context: %v", err))
+	}
+	return s.textContent(fmt.Sprintf(`{"id":%d,"repo_name":%q,"status":"archived"}`, entryID, repo.Name))
 }
 
 func (s *Server) handleFindSymbol(ctx context.Context, params map[string]any) CallToolResult {

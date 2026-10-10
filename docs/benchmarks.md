@@ -67,6 +67,10 @@ followed by `relith status`, which reports file and chunk counts. Compare
 **files indexed** and **elapsed seconds**; the chunk count depends on the
 indexer's chunking configuration.
 
+## Retrieval and agent-effectiveness measurements
+
+Index throughput alone does not show whether an agent finds better context. The paired Pi evaluation protocol in [`pi-evaluation.md`](pi-evaluation.md) measures provider-reported tokens/cost, tool-call flow, and answer quality with and without Relith on the same tasks.
+
 ## Notes
 
 - `relith index` reports total elapsed for the whole pipeline (walk → chunk →

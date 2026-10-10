@@ -88,6 +88,10 @@ func DeleteRepoWithData(ctx context.Context, db *sql.DB, repoID int64) error {
 		return fmt.Errorf("delete refs: %w", err)
 	}
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM context_entries WHERE repo_id = ?`, repoID); err != nil {
+		return fmt.Errorf("delete context entries: %w", err)
+	}
+
 	if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE repo_id = ?`, repoID); err != nil {
 		return fmt.Errorf("delete documents: %w", err)
 	}

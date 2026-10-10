@@ -27,6 +27,7 @@ type Server struct {
 func New(database *sql.DB, logger *slog.Logger, cfg *config.Config) *Server {
 	searcher := search.New(database, logger, cfg.Search)
 	h := &handlers{
+		database: database,
 		queries:  db.New(database),
 		indexer:  indexer.New(database, logger, cfg.Indexer),
 		searcher: searcher,

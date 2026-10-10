@@ -44,6 +44,12 @@ func escapeFTS5Term(term string) string {
 	return `"` + escaped + `"`
 }
 
+// BuildMatchQuery prepares plain language input for FTS5, preserving supported
+// FTS5 operators. It is shared with other local full-text indexes.
+func BuildMatchQuery(input string) string {
+	return buildMatchQuery(input)
+}
+
 func buildMatchQuery(input string) string {
 	input = strings.TrimSpace(input)
 	if input == "" {

@@ -19,6 +19,7 @@ import (
 )
 
 type handlers struct {
+	database *sql.DB
 	queries  *db.Queries
 	indexer  *indexer.Indexer
 	searcher *search.Searcher
@@ -349,7 +350,7 @@ func (h *handlers) deleteRepo(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid repo id")
 		return
 	}
-	if err := h.queries.DeleteRepo(r.Context(), id); err != nil {
+	if err := indexer.DeleteRepoWithData(r.Context(), h.database, id); err != nil {
 		writeError(w, http.StatusInternalServerError, "delete repo: "+err.Error())
 		return
 	}

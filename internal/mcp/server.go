@@ -13,6 +13,7 @@ import (
 
 	"github.com/cryskram/relith/internal/cli"
 	"github.com/cryskram/relith/internal/config"
+	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/reasoning"
 	"github.com/cryskram/relith/internal/search"
@@ -23,16 +24,18 @@ type ToolHandler func(ctx context.Context, params map[string]any) CallToolResult
 type ResourceHandler func(ctx context.Context, uri string) []ResourceContents
 
 type Server struct {
-	logger      *slog.Logger
-	db          *sql.DB
-	queries     *db.Queries
-	searcher    *search.Searcher
-	reasoner    *reasoning.Engine
-	reader      io.Reader
-	writer      io.Writer
-	tools       map[string]ToolHandler
-	resources   map[string]ResourceHandler
-	initialized bool
+	logger       *slog.Logger
+	db           *sql.DB
+	queries      *db.Queries
+	searcher     *search.Searcher
+	reasoner     *reasoning.Engine
+	contextStore *contextstore.Store
+	clientName   string
+	reader       io.Reader
+	writer       io.Writer
+	tools        map[string]ToolHandler
+	resources    map[string]ResourceHandler
+	initialized  bool
 }
 
 func NewServer(database *sql.DB, log *slog.Logger, cfg config.Config) *Server {
@@ -43,14 +46,15 @@ func NewServer(database *sql.DB, log *slog.Logger, cfg config.Config) *Server {
 	)
 
 	s := &Server{
-		logger:    log,
-		db:        database,
-		queries:   db.New(database),
-		searcher:  search.New(database, log, cfg.Search),
-		reader:    os.Stdin,
-		writer:    os.Stdout,
-		tools:     make(map[string]ToolHandler),
-		resources: make(map[string]ResourceHandler),
+		logger:       log,
+		db:           database,
+		queries:      db.New(database),
+		searcher:     search.New(database, log, cfg.Search),
+		contextStore: contextstore.New(database),
+		reader:       os.Stdin,
+		writer:       os.Stdout,
+		tools:        make(map[string]ToolHandler),
+		resources:    make(map[string]ResourceHandler),
 	}
 	s.reasoner = reasoning.New(database, log, s.searcher)
 
@@ -64,6 +68,9 @@ func (s *Server) registerTools() {
 	s.tools["get_file_content"] = s.handleGetFileContent
 	s.tools["list_repositories"] = s.handleListRepos
 	s.tools["get_repo_summary"] = s.handleGetRepoSummary
+	s.tools["save_context"] = s.handleSaveContext
+	s.tools["search_context"] = s.handleSearchContext
+	s.tools["archive_context"] = s.handleArchiveContext
 	s.tools["find_symbol"] = s.handleFindSymbol
 	s.tools["find_references"] = s.handleFindReferences
 	s.tools["trace_context"] = s.handleTraceContext
@@ -150,6 +157,7 @@ func (s *Server) handleInitialize(ctx context.Context, req JSONRPCRequest) {
 		return
 	}
 
+	s.clientName = initReq.ClientInfo.Name
 	s.logger.Info("client initialized", "client", initReq.ClientInfo.Name, "version", initReq.ClientInfo.Version)
 
 	s.writeJSON(req.ID, JSONRPCResponse{
@@ -211,6 +219,59 @@ func (s *Server) handleToolsList(ctx context.Context, req JSONRPCRequest) {
 				},
 				"required": ["repo_name"]
 			}`),
+		},
+		{
+			Name:        "save_context",
+			Description: "Persist a curated, repo-scoped decision, convention, gotcha, or fact so other Relith clients can retrieve it. Include provenance when known; never save secrets or unverified assumptions.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"repo_name": {"type": "string", "description": "Repository this note belongs to"},
+					"kind": {"type": "string", "enum": ["decision", "convention", "gotcha", "fact"]},
+					"title": {"type": "string", "description": "Short, searchable title (maximum 200 characters)"},
+					"content": {"type": "string", "description": "The durable note (maximum 8192 bytes)"},
+					"path": {"type": "string", "description": "Optional repository-relative file or directory path"},
+					"source": {"type": "string", "description": "Optional evidence such as a file:line range, commit, or user confirmation"}
+				},
+				"required": ["repo_name", "kind", "title", "content"]
+			}`),
+			Annotations: &ToolAnnotations{
+				ReadOnlyHint: boolHint(false), DestructiveHint: boolHint(false),
+				IdempotentHint: boolHint(false), OpenWorldHint: boolHint(false),
+			},
+		},
+		{
+			Name:        "search_context",
+			Description: "Search active, explicitly saved context notes for one repository. Results include author, source, path, and timestamps; search is lexical, not semantic.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"repo_name": {"type": "string", "description": "Repository to search"},
+					"query": {"type": "string", "description": "Keywords or supported FTS5 query"},
+					"max_results": {"type": "integer", "default": 5, "description": "Maximum notes to return (maximum 20)"}
+				},
+				"required": ["repo_name", "query"]
+			}`),
+			Annotations: &ToolAnnotations{
+				ReadOnlyHint: boolHint(true), DestructiveHint: boolHint(false),
+				IdempotentHint: boolHint(true), OpenWorldHint: boolHint(false),
+			},
+		},
+		{
+			Name:        "archive_context",
+			Description: "Soft-archive a saved context note by ID within a repository. Archived notes are retained but omitted from search.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"repo_name": {"type": "string", "description": "Repository containing the note"},
+					"id": {"type": "integer", "description": "Context entry ID returned by save_context or search_context"}
+				},
+				"required": ["repo_name", "id"]
+			}`),
+			Annotations: &ToolAnnotations{
+				ReadOnlyHint: boolHint(false), DestructiveHint: boolHint(true),
+				IdempotentHint: boolHint(false), OpenWorldHint: boolHint(false),
+			},
 		},
 		{
 			Name:        "find_symbol",

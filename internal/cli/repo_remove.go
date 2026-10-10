@@ -19,7 +19,7 @@ import (
 var repoRemoveCmd = &cobra.Command{
 	Use:   "remove <id-or-name>",
 	Short: "Remove a repository and all its data",
-	Long:  `Remove a repository from the index by ID or name. All documents, chunks, symbols, and references for this repository are deleted.`,
+	Long:  `Remove a repository from the index by ID or name. Indexed files, graph data, and saved context notes for this repository are deleted.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, err := openDB()

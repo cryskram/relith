@@ -18,12 +18,12 @@
 
 Relith is a **local-first context engine** for AI-assisted coding. It indexes your codebases and exposes them through a unified MCP interface - one index, any AI.
 
-Instead of every AI tool building its own isolated context, Relith is a **shared intelligence layer**: Cursor, Claude Code, OpenCode, and any MCP client query it for code search, symbol lookup, reference tracking, dependency graphs - and now, **git history**.
+Instead of every AI tool building its own isolated context, Relith is a **shared local context layer**: supported agents can query the same code index and curated project notes for code search, symbol lookup, references, dependency relationships, and Git history. On one machine, clients must use the same Relith data directory; this is not yet a distributed team service.
 
 ## Why Relith?
 
 - **One index, every AI.** Every AI tool asks the same questions of your codebase. Relith builds the context once and serves every MCP client from the same index - no per-tool re-indexing, no duplicated state.
-- **Local-first by default.** One self-contained download, no runtime or cloud account required. Docker is optional - a container image is included for those who want it. Your code never leaves your machine.
+- **Local-first by default.** The index and saved notes live in a local SQLite database; no cloud account or vector service is required. Relith returns retrieved snippets to the MCP client, so whether code is sent to a hosted model depends on that client and its model provider.
 - **Beyond grep.** Search only finds strings. Relith also answers *where is this used*, *what calls this*, *how do these files relate*, and *when, why, and who changed this line* - via symbols, references, a dependency graph, and git-aware tools.
 - **Zero glue code.** Speak the Model Context Protocol over stdio and your tools show up in any MCP-compatible agent automatically.
 
@@ -33,7 +33,7 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 |---|---|---|---|---|
 | **Search** | Regex over files | Structural (AST) patterns | Regex + keyword + semantic (hosted) | Regex/FTS over a shared index |
 | **Multi-repo** | Per invocation | Per directory | Yes (hosted) | Yes - one index |
-| **Symbols & references** | No | Partial (structural) | Yes (SCIP) | Yes, 17 languages |
+| **Symbols & references** | No | Partial (structural) | Yes (SCIP) | Heuristic extraction; precision varies by language |
 | **Callers/callees & graph** | No | No | Yes (code navigation) | Yes (knowledge graph) |
 | **Git-aware context** | No | No | Yes (hosted) | Yes (commits, history, blame, diffs) |
 | **MCP-native** | No | No | Yes (Enterprise instance) | Yes, local stdio |
@@ -42,16 +42,17 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 
 ## Features
 
-- **MCP-native** - 21 tools for AI assistants: search, symbols, references, definitions, callers/callees, file outline, dependency tracing, graph queries, architecture overview, commits, blame, and diffs
+- **MCP-native** - 24 tools for AI assistants: code search/navigation, graph queries, Git history, and explicit project-context save/search/archive
 - **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), per-line blame, and full patches between any two refs
 - **Cross-file reasoning** - one `trace_context` bundle combining FTS search + symbol matches + references + graph neighbors
-- **Knowledge graph** - typed dependency graph (import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, reference co-occurrence for all others), visualized with an interactive D3.js force-directed graph
-- **Symbol & reference extraction** - functions, types, methods, interfaces, enums, macros across 17 languages
+- **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges; visualized with an interactive D3.js force-directed graph
+- **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; notes are lexical-searchable and can be archived. Semantic retrieval is planned for v0.9.
+- **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
 - **Multi-repo** - index unlimited repos, search across all at once
 - **Self-healing watcher** - auto-reindexes changed files via fsnotify (enabled via watcher.enabled, default on)
 - **Terminal UI** - Bubble Tea progress bars, spinners, and a server dashboard
 - **REST API** - HTTP server for scripts, CI pipelines, and programmatic access
-- **Local-first, zero runtime** - static Go binaries in one download, no npm/pip/uv, no runtime, Docker optional, your code never leaves your machine
+- **Local-first, zero runtime** - static Go binaries in one download, no npm/pip/uv, Docker optional; retrieved context may be sent onward by your configured AI client
 
 ### Performance
 
@@ -142,6 +143,7 @@ These shell out to your system `git`, so they always match the repo's real state
 | **Graph** | `get_related_files`, `list_hub_files`, `query_graph`, `get_architecture`, `trace_dependency` |
 | **Git** | `get_recent_commits`, `get_file_history`, `get_blame`, `get_diff` |
 | **Reasoning** | `trace_context`, `get_symbol_definition`, `list_repositories` |
+| **Shared context** | `save_context`, `search_context`, `archive_context` |
 
 ### Manual setup
 
@@ -149,6 +151,19 @@ These shell out to your system `git`, so they always match the repo's real state
 |-------|-------|
 | **Cursor** | Settings → MCP Servers → Add: command `/path/to/relithmcp` |
 | **Claude Code** | `~/.config/claude/mcp.json` → `{"mcpServers": {"relith": {"command": "/path/to/relithmcp"}}}` |
+| **Pi** | `pi mcp add --local relith --exposure deferred -- "$PWD/bin/relithmcp"` (approve project trust, then verify with `pi mcp list`) |
+
+## Shared project context
+
+Relith can persist curated, repo-scoped notes that every MCP client using the same local data directory can retrieve:
+
+```text
+save_context(repo_name, kind, title, content, path?, source?)
+search_context(repo_name, query, max_results?)
+archive_context(repo_name, id)
+```
+
+Entries record the MCP client name as author and preserve optional source/path references. Saving is explicit; archived entries stay in the database but are excluded from search. Do not store credentials, secrets, or unverified assumptions. This v0.8 search is lexical, not semantic.
 
 ## REST API
 
@@ -188,7 +203,7 @@ Three binaries share one SQLite (FTS5 + WAL) database:
 
 `Walk → chunk → extract symbols & refs → build dependency graph → serve` via MCP, HTTP, or TUI.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the full picture.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full picture. For a paired Pi token/quality comparison with and without Relith, see [docs/pi-evaluation.md](docs/pi-evaluation.md).
 
 ## License
 

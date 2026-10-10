@@ -50,10 +50,11 @@ make sqlc         # regenerate sqlc code after editing sql/ queries
 | `internal/api` | REST API handlers |
 | `internal/chunker` | Language-aware code chunking |
 | `internal/cli` | CLI commands and TUI wiring |
+| `internal/contextstore` | Explicit repo-scoped agent notes with provenance |
 | `internal/db` | sqlc-generated query layer + migrations |
 | `internal/git` | git-aware context tools (commits, blame, diffs) |
 | `internal/indexer` | Walk → chunk → extract → graph pipeline |
-| `internal/mcp` | MCP server (JSON-RPC over stdio) |
+| `internal/mcp` | MCP server (JSON-RPC over stdio, including shared-context tools) |
 | `internal/reasoning` | `trace_context` hybrid retrieval engine |
 | `internal/search` | FTS5 search |
 | `sql/migrations` | Goose SQL migrations |

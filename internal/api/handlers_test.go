@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/testutil"
 )
@@ -310,5 +311,37 @@ func TestDeleteRepo(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Errorf("delete status = %d, want %d", resp.StatusCode, http.StatusNoContent)
+	}
+}
+
+func TestDeleteRepoCleansContextSearchIndex(t *testing.T) {
+	ts, fdb := newTestServer(t)
+	repo := fdb.CreateRepo("/tmp/context-delete", "context-delete")
+	if _, err := contextstore.New(fdb.SQL).Save(context.Background(), contextstore.SaveRequest{
+		RepoID: repo.ID, RepoName: repo.Name, Kind: "gotcha", Title: "Unique cleanup marker",
+		Content: "Remember uniqueContextCleanupMarker before deleting this repository.",
+	}); err != nil {
+		t.Fatalf("save context entry: %v", err)
+	}
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, ts.URL+"/v1/repos/"+strconv.FormatInt(repo.ID, 10), http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("DELETE: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want %d", resp.StatusCode, http.StatusNoContent)
+	}
+
+	var remaining int
+	if err := fdb.SQL.QueryRowContext(context.Background(), `SELECT count(*) FROM context_entries_fts WHERE context_entries_fts MATCH 'uniqueContextCleanupMarker'`).Scan(&remaining); err != nil {
+		t.Fatalf("query full-text rows: %v", err)
+	}
+	if remaining != 0 {
+		t.Errorf("stale context full-text rows after repository delete = %d, want 0", remaining)
 	}
 }

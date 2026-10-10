@@ -139,6 +139,9 @@ relith/
 │   ├── reasoning/                 # Context gathering engine
 │   │   └── reasoning.go           # Trace() - combines search + symbols + graph
 │   │
+│   ├── contextstore/              # Explicit, repo-scoped shared agent notes
+│   │   └── store.go               # Save, lexical search, and soft archive
+│   │
 │   ├── tui/                       # Terminal UI components (Bubble Tea)
 │   │   ├── styles.go              # Lipgloss styles (orange/amber theme)
 │   │   ├── progress.go            # Indexing progress bar model
@@ -175,6 +178,11 @@ relith/
 │   ├── migrations/                # SQL migration files (embed.FS)
 │   │   ├── 00001_initial.sql
 │   │   ├── 00002_schema.sql
+│   │   ├── 00003_symbols.sql
+│   │   ├── 00004_refs.sql
+│   │   ├── 00005_graph.sql
+│   │   ├── 00006_perf_indexes.sql
+│   │   ├── 00007_context_entries.sql
 │   │   └── migrations.go          # go:embed
 │   └── queries/                   # sqlc query definitions
 │       ├── repos.sql
@@ -207,7 +215,7 @@ relith/
 | `cmd/relithd`      | Parse flags, load config, instantiate daemon, block on signal        | `internal/daemon`, `internal/config`                 |
 | `cmd/relithmcp`    | Load config, open DB, start MCP server over stdio                    | `internal/mcp`, `internal/config`, `internal/db`     |
 | `internal/api`     | HTTP routing, request validation, JSON marshaling                    | `internal/db`, `internal/search`, `internal/indexer`, `internal/reasoning` |
-| `internal/mcp`     | JSON-RPC over stdio, tool/resource registration, dispatch            | `internal/db`, `internal/search`, `internal/reasoning`, `internal/git` |
+| `internal/mcp`     | JSON-RPC over stdio, tool/resource registration, dispatch            | `internal/db`, `internal/search`, `internal/contextstore`, `internal/reasoning`, `internal/git` |
 | `internal/indexer` | Walk filesystems, detect languages, chunk content, hash-based diff, extract symbols/refs, build dependency graph | `internal/db`, `internal/chunker`                     |
 | `internal/chunker` | Language-specific code chunking (AST, regex, brace-matching)         | None                                                  |
 | `internal/watcher` | Wrap fsnotify, debounce, filter, call IndexFile/DeleteFile           | `internal/indexer`                                   |
@@ -215,6 +223,7 @@ relith/
 | `internal/search`  | FTS5 query construction, BM25 ranking, result formatting             | `internal/db`                                        |
 | `internal/git`     | Git-aware context: commits, file history, blame, diffs                | None (invokes the `git` CLI)                        |
 | `internal/reasoning`| Combine search + symbols + refs + graph into a context bundle       | `internal/db`, `internal/search`                     |
+| `internal/contextstore` | Persist explicit repo-scoped notes with author/source/path provenance | `internal/search`, SQLite                         |
 | `internal/tui`     | Bubble Tea models (progress bar, spinner, server dashboard)          | `internal/indexer` (for ProgressEvent type)          |
 | `internal/daemon`  | Component wiring, graceful shutdown, signal handling                 | `internal/api`, `internal/config`                    |
 | `internal/config`  | Load/merge config from file + env, validate, defaults                | viper                                                |
@@ -264,7 +273,19 @@ AI Tool ── MCP "search_code" ──▶ MCP Server
                                    Return []Result to MCP client
 ```
 
-### C. File Change Detection (Watcher)
+### C. Shared Context Notes
+
+Agent notes are explicit MCP writes, scoped to a registered repository. They are stored separately from indexed source documents and are searchable by FTS5. Every entry records its client-provided author name and optional path/source citation; archiving removes it from active search without deleting its history.
+
+```text
+MCP client A ── save_context ──▶ context_entries + context_entries_fts
+MCP client B ── search_context ─▶ ranked active notes + provenance
+                               └─ archive_context ─▶ status=archived
+```
+
+All local MCP processes using the same Relith data directory share these records. This is not a cross-host service or semantic-memory system.
+
+### D. File Change Detection (Watcher)
 
 Started by `internal/daemon` for every repo returned by `ListRepos` when
 `watcher.enabled` is true (default; disable via `RELITH_WATCHER_ENABLED=false`).
@@ -433,7 +454,11 @@ CREATE INDEX idx_graph_edges_repo_id ON graph_edges(repo_id);
 - **`documents` table (not `files`)**: Named `documents` to avoid confusion with filesystem files and to leave room for non-file documents in the future (e.g., documentation pages).
 - **`symbols` + `refs` separate**: Symbol extraction captures definitions; ref extraction captures references. The graph engine joins them on `name` to find co-occurrence. The `symbol_freq` CTE filters names appearing in more than 20 docs to avoid combinatorial explosion (critical for large C/C++ repos).
 - **`graph_edges` pre-computed**: The dependency graph is computed during `BuildGraphForRepo` and stored in `graph_edges`. The API reads from this table rather than re-running the expensive `refs JOIN symbols` query. Two edge kinds: `import` (explicit imports in Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP) and `references` (co-occurrence via refs/symbols join).
-- **FTS content deletion**: FTS5 content-sync triggers only fire on INSERT/UPDATE/DELETE of the `chunks` table. When rows are deleted by FK CASCADE from `documents`, the FTS triggers do NOT fire. Cleanup logic (`DeleteDocuments`, `DeleteRepoWithData`) explicitly walks tables in dependency order (graph_edges → chunks → symbols → refs → documents → repositories) to ensure FTS stays consistent.
+- **FTS deletion**: FTS5 triggers are not a substitute for explicit cleanup when rows are removed by foreign-key cascade. `DeleteDocuments`, `DeleteFile`, and `DeleteRepoWithData` remove indexed rows in dependency order; context-entry cleanup also fires its own FTS triggers before repository deletion.
+
+### v0.8 Shared Context Notes
+
+Migration `00007_context_entries.sql` adds a separate `context_entries` table scoped by `repo_id`, with `kind` (`decision`, `convention`, `gotcha`, `fact`), title/content, optional repository-relative path and source citation, client-provided author, active/archived state, and timestamps. `context_entries_fts` has insert/update/delete triggers for lexical retrieval. Notes are deliberately separate from indexed files and are not automatically generated from agent conversations. `internal/contextstore` owns validation and save/search/archive operations; repository cleanup explicitly removes notes before deleting their FTS rows.
 
 ## 7. API Design
 
@@ -515,6 +540,9 @@ The MCP server (`relithmcp`) implements the [Model Context Protocol](https://mod
 | `get_file_content`    | Retrieve a file's content by repo name + path    | `repo_name` (required), `path` (required)                                                     |
 | `list_repositories`   | List all tracked repos with status and file count | -                                                                                           |
 | `get_repo_summary`    | Language breakdown, file/chunk count, last indexed| `repo_name` (required)                                                                        |
+| `save_context`        | Persist a curated repo-scoped note with provenance | `repo_name`, `kind`, `title`, `content`; optional `path`, `source`                            |
+| `search_context`      | Lexically search active shared notes               | `repo_name`, `query`, optional `max_results`                                                   |
+| `archive_context`     | Soft-archive a note (retained, no longer searchable)| `repo_name`, `id`                                                                             |
 | `find_symbol`         | Search symbols by name prefix                    | `name` (required), `kind` (optional), `repo_name` (optional)                                  |
 | `find_references`     | Call-site candidates for a symbol name (heuristic, name co-occurrence, not type-resolved) | `name` (required), `repo_name` (optional)                                                     |
 | `trace_context`       | Combine search + symbols + graph into one bundle | `query` (required), `repo_name` (optional), `max_results` (default 8)                         |
@@ -540,7 +568,7 @@ The four git tools shell out to the system `git` binary (running with the repo r
 ### Transport
 
 - **stdio** (default): AI assistant spawns `relithmcp` as subprocess. Simplest integration, no port management.
-- **TCP** (planned): For persistent connections when running inside the daemon.
+- **MCP over HTTP** is not implemented. Same-machine clients share the local SQLite database through separate stdio servers. If cross-host access is added later, use Streamable HTTP with authentication rather than an unauthenticated raw TCP transport.
 
 ### Protocol
 
@@ -565,7 +593,7 @@ relith://repos/{id}              → Repository metadata
 1. Open repo via config or CLI
 2. Set repo status to `indexing`
 3. Walk directory tree:
-   - Skip `.git`, `node_modules`, `vendor`, `__pycache__`, hidden files, binary extensions
+   - Honor root and nested `.gitignore` rules; also skip known dependency/build directories, hidden files, and binary extensions
    - Skip files > max_file_size (default 10MB)
    - Skip empty files
    - Prioritize high-value files (main entry points: `main.go`, `package.json`, `go.mod`, etc.)
@@ -883,17 +911,24 @@ Remaining optimization opportunities (in priority order):
 - Answers *when / why / who* questions: recent changes, per-file history (follows renames), line authorship, and full patches between refs
 - `GetRepoByName` query for name-based repo lookup
 
-### v0.7 - Work In Progress
+### v0.7 - Released
 
-- **Storage optimization**: Reduce chunk storage overhead (deduplicate identical chunks, optional comment stripping for FTS)
+- Git-aware MCP context: recent commits, file history, blame, and diffs
+- Cross-platform release packaging and installation
 
-### Planned
+### v0.8 - Shared Context Foundation (implementation underway)
 
-- **Vector embeddings / semantic search**: Natural language queries over code
-- **Autocomplete API**: `/v1/search/suggest` endpoint
-- **MCP TCP mode**: Run MCP server inside the daemon
-- **SSE event stream**: Real-time indexing progress
-- **Advanced query filters**: `repo:`, `path:`, `lang:` scoped search
-- **Plugin system**: WASM-based plugins for custom processing
-- **IDE extensions**: VS Code, JetBrains, Zed
-- **CI/CD integration**: Auto-index PRs
+- Reliable indexing: honor nested `.gitignore`, avoid same-size/same-second stale skips, and keep watcher metadata/FTS cleanup correct
+- Explicit repo-scoped notes with author/source/path provenance and soft archive
+- Pi with/without Relith evaluation for answer quality, interaction flow, token usage, and provider-reported cost
+
+### v0.9 - Semantic Space (planned)
+
+- Evaluate optional semantic retrieval and hybrid ranking for code and saved notes, keeping exact keyword search strong
+- Choose a local-first or opt-in embedding backend based on measured relevance, latency, footprint, and cost
+
+### Deferred / evidence-gated
+
+- Persistent/remote MCP transport: only for a demonstrated cross-host need; use Streamable HTTP with authentication, not raw TCP
+- Autocomplete, SSE progress, plugin system, IDE extensions, and CI/CD indexing: revisit after the shared-context workflow is validated
+- Chunk deduplication/comment stripping: revisit only if storage measurements show it is a real user problem

@@ -115,6 +115,18 @@ func TestServerToolsList(t *testing.T) {
 	if !found {
 		t.Error("tools/list should include search_code")
 	}
+	for _, name := range []string{"save_context", "search_context", "archive_context"} {
+		found := false
+		for _, tool := range tools {
+			if m, ok := tool.(map[string]any); ok && m["name"] == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("tools/list should include %s", name)
+		}
+	}
 }
 
 func TestServerCallSearchCode(t *testing.T) {

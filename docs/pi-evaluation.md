@@ -1,0 +1,74 @@
+# Pi: with/without Relith evaluation
+
+This is the v0.8 evaluation for the product claim: **does a shared Relith index and shared project notes improve Pi's code-understanding workflow, and at what token/cost trade-off?** It is an experiment, not a promise that every query will use fewer tokens.
+
+## Integration
+
+Build the MCP binary and register it in this repository's Pi project configuration, not the global user configuration:
+
+```bash
+make build-all
+pi mcp add --local relith \
+  --cwd "$PWD" \
+  --exposure deferred \
+  --description "Local code search and shared, provenance-tagged project context" \
+  -- "$PWD/bin/relithmcp"
+pi mcp list
+```
+
+Project MCP configuration is trust-gated. Approve this repository in Pi before expecting the local server to load. `deferred` exposure lets Pi discover only the tools it needs instead of putting every Relith schema in every model request. Verify the connection with `pi mcp list` and `/mcp`; the MCP process uses Relith's configured local SQLite data directory.
+
+Before the benchmark, ensure the Relith index is current:
+
+```bash
+./bin/relith repo add "$PWD"   # only if this path is not already registered
+./bin/relith index "$PWD"
+```
+
+## Paired run protocol
+
+Use one pinned Pi model and thinking level for all runs. Use the exact same prompt for a given task in both conditions, a fresh `--no-session` process per run, the same working tree/index, and no edits during the comparison.
+
+- **Control:** disable only the `relith` project MCP entry in `/mcp` (or set that entry's `enabled` to `false`) and run the task using Pi's normal tools.
+- **Treatment:** enable `relith` and rerun the identical prompt. Let Pi choose whether and how to use it; do not force extra context into the prompt.
+- Keep any other Pi settings and MCP servers identical in both conditions. If another server can answer the same code questions, disable it in both arms or document it as a confounder.
+- Run the prompts in [`../bench/pi-context-tasks.md`](../bench/pi-context-tasks.md). Start with one paired run per task; repeat pairs if the first result is noisy and the additional model calls are acceptable.
+
+Pi's JSON event mode provides provider-reported usage without requiring us to scrape private session history. Example for one task (repeat with a different task prompt):
+
+```bash
+mkdir -p /tmp/relith-pi-eval
+pi --mode json --no-session --approve \
+  --model "$PI_EVAL_MODEL" --thinking "$PI_EVAL_THINKING" \
+  "Trace what happens when a source file changes after the Relith daemon is running. Explain the route from filesystem event to database update, how unchanged files are handled, and how same-size edits within one second are detected. Cite the relevant files/functions. Do not edit files." \
+  > /tmp/relith-pi-eval/control-1.jsonl 2> /tmp/relith-pi-eval/control-1.stderr
+```
+
+Run the same command with Relith enabled and change the output filename to `relith-1.jsonl`. Repeat for the other tasks. The JSONL contains prompts, answers, tool calls/results, and may contain source code; keep it local and delete it after scoring. Do not commit benchmark transcripts.
+
+## Metrics
+
+Summarize a control/treatment pair without printing transcript contents:
+
+```bash
+python3 bench/pi-usage-report.py \
+  --control /tmp/relith-pi-eval/control-1.jsonl \
+  --relith /tmp/relith-pi-eval/relith-1.jsonl
+```
+
+The report includes means across supplied runs for:
+
+- Provider-reported input, output, cache-read, cache-write, total tokens, and cost.
+- Assistant turns and tool-call counts/names (arguments and tool results are not emitted).
+- Absolute and percentage deltas, **with Relith minus control**.
+
+For nested usage such as compaction summaries, the report includes provider usage exposed in Pi's `compaction_end` event. `totalTokens` and cache fields are provider-reported; compare both token counts and cost, and do not add `reasoning` again if a provider includes it in `output`.
+
+Score answer correctness, grounding, and completeness using the rubric in the task file. Also record follow-up prompts and whether the agent cited evidence. The useful headline is **tokens/cost per adequately correct answer**, not raw tokens alone: fewer tokens with worse answers is just a smaller mistake.
+
+## Interpretation and limits
+
+- A small task set is directional, not a benchmark generalization. Report the model, thinking level, run count, date, and whether prompts were cached.
+- With Relith, Pi may make more or fewer tool calls, and the deferred server/tool descriptions may add prompt overhead. That overhead is part of the real workflow and should be measured, not subtracted away.
+- This v0.8 test evaluates lexical search, heuristics, source navigation, and explicit notes. It does **not** evaluate v0.9 semantic retrieval.
+- Compare answers against the task reference checklists, preferably without seeing the condition first. Record misses and false claims as well as token deltas.
