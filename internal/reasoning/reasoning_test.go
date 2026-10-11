@@ -2,6 +2,7 @@ package reasoning
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -169,6 +170,35 @@ func TestDedupeSymbols(t *testing.T) {
 	got := dedupeSymbols(in)
 	if len(got) != 2 {
 		t.Errorf("expected 2 unique symbols, got %d", len(got))
+	}
+}
+
+func TestTraceCapsRelatedEdgesAtTwiceMaxResults(t *testing.T) {
+	fdb := testutil.NewDB(t)
+	repo := fdb.CreateRepo("/tmp/repo", "trace-edges")
+	root := fdb.CreateDocument(repo.ID, "root.go", "Go")
+	fdb.CreateChunk(root.ID, 0, "package main\nfunc uniqueTraceMarker() {}")
+	fdb.CreateRef(root.ID, "SharedTarget", 2, 10, "SharedTarget()")
+	for i := 0; i < 8; i++ {
+		target := fdb.CreateDocument(repo.ID, fmt.Sprintf("target-%d.go", i), "Go")
+		fdb.CreateChunk(target.ID, 0, fmt.Sprintf("package main\nfunc target%d() {}", i))
+		fdb.CreateSymbol(target.ID, "SharedTarget", "function", 2, 6)
+	}
+
+	bundle, err := newEngine(t, fdb).Trace(context.Background(), TraceRequest{
+		Query: "uniqueTraceMarker", RepoName: repo.Name, MaxResults: 2,
+	})
+	if err != nil {
+		t.Fatalf("Trace: %v", err)
+	}
+	if got, want := len(bundle.RelatedEdges), 4; got != want {
+		t.Fatalf("related edges = %d, want %d for max_results=2", got, want)
+	}
+	for i := 1; i < len(bundle.RelatedEdges); i++ {
+		previous, current := bundle.RelatedEdges[i-1], bundle.RelatedEdges[i]
+		if previous.Weight < current.Weight || (previous.Weight == current.Weight && previous.TargetDocID > current.TargetDocID) {
+			t.Fatalf("related edges are not deterministically ranked: %+v", bundle.RelatedEdges)
+		}
 	}
 }
 

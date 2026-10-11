@@ -9,9 +9,8 @@ import (
 // even when they appear inside a larger token.
 var fts5Special = []string{`"`, `(`, `)`, `*`, `^`, `+`, `-`, `~`, `:`}
 
-// fts5KeywordOperators are multi-character FTS5 operators. They only take
-// effect as whitespace/non-alphanumeric-delimited tokens (matched
-// case-insensitively by FTS5), e.g. "foo AND bar", not inside "android".
+// fts5KeywordOperators are explicit, uppercase FTS5 boolean operators. Requiring
+// uppercase distinguishes query syntax from ordinary prose such as "foo and bar".
 var fts5KeywordOperators = map[string]bool{
 	"AND":  true,
 	"OR":   true,
@@ -28,7 +27,7 @@ func hasFTS5Operators(input string) bool {
 	for _, tok := range strings.FieldsFunc(input, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
 	}) {
-		if fts5KeywordOperators[strings.ToUpper(tok)] {
+		if fts5KeywordOperators[tok] {
 			return true
 		}
 	}

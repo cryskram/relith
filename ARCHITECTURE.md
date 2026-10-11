@@ -545,7 +545,7 @@ The MCP server (`relithmcp`) implements the [Model Context Protocol](https://mod
 | `archive_context`     | Soft-archive a note (retained, no longer searchable)| `repo_name`, `id`                                                                             |
 | `find_symbol`         | Search symbols by name prefix                    | `name` (required), `kind` (optional), `repo_name` (optional)                                  |
 | `find_references`     | Call-site candidates for a symbol name (heuristic, name co-occurrence, not type-resolved) | `name` (required), `repo_name` (optional)                                                     |
-| `trace_context`       | Combine search + symbols + graph into one bundle | `query` (required), `repo_name` (optional), `max_results` (default 8)                         |
+| `trace_context`       | Combine search + symbols + graph into one bundle | `query` (required), `repo_name` (optional), `max_results` (default 8; related edges capped at 2×) |
 | `get_file_outline`    | Symbols and refs in a file (metadata + chunks)   | `repo_name` (required), `path` (required)                                                      |
 | `get_symbol_definition`| Find exact definition of a symbol               | `name` (required), `repo_name` (optional), `kind` (optional), `max_results` (default 10)       |
 | `find_callees`        | Functions called inside a symbol's definition    | `name` (required), `repo_name` (optional), `max_results` (default 15)                          |
@@ -657,7 +657,8 @@ Raw query: "auth middleware"
      ├── Single term → "term"*    (prefix match)
      ├── Multiple terms → "t1" "t2" (AND by default)
      ├── Quoted → preserved as phrase
-     ├── Has FTS5 operators (AND, OR, NOT) → passthrough
+     ├── Has explicit uppercase FTS5 operators (AND, OR, NOT, NEAR) → passthrough
+     ├── Lowercase words such as "and" in prose → quoted as literal terms
      │
      ▼
   SQL: SELECT FROM chunks_fts f

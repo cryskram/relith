@@ -157,6 +157,60 @@ func TestServerCallSearchCode(t *testing.T) {
 	}
 }
 
+func TestServerCallSearchCodeHandlesNaturalQueryAndRepoCase(t *testing.T) {
+	fdb := testutil.NewDB(t)
+	repo := fdb.CreateRepo("/tmp/veridb", "veridb")
+	doc := fdb.CreateDocument(repo.ID, "query.go", "Go")
+	fdb.CreateChunk(doc.ID, 0, "query result redaction and audit output")
+
+	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_code","arguments":{"query":"redaction and audit; output","repo_name":"VeriDB"}}}
+`
+	responses := runServer(t, fdb, requests)
+	resp := byID(t, responses, "1")
+	if resp.Error != nil {
+		t.Fatalf("search_code error: %+v", resp.Error)
+	}
+	result, ok := resp.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("expected object result, got %T", resp.Result)
+	}
+	if isErr, _ := result["isError"].(bool); isErr {
+		t.Fatalf("search_code returned isError: %+v", result)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "query.go") {
+		t.Fatalf("natural query with repo-name case variant missed the indexed file: %s", text)
+	}
+}
+
+func TestServerCallSearchCodeRejectsAmbiguousRepoCaseFold(t *testing.T) {
+	fdb := testutil.NewDB(t)
+	for _, tc := range []struct{ path, name string }{
+		{"/tmp/repo-upper", "Repo"},
+		{"/tmp/repo-lower", "repo"},
+	} {
+		repo := fdb.CreateRepo(tc.path, tc.name)
+		doc := fdb.CreateDocument(repo.ID, "main.go", "Go")
+		fdb.CreateChunk(doc.ID, 0, "uniqueAmbiguousRepoMarker")
+	}
+	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_code","arguments":{"query":"uniqueAmbiguousRepoMarker","repo_name":"REPO"}}}
+`
+	responses := runServer(t, fdb, requests)
+	resp := byID(t, responses, "1")
+	if resp.Error != nil {
+		t.Fatalf("search_code protocol error: %+v", resp.Error)
+	}
+	result, ok := resp.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("expected object result, got %T", resp.Result)
+	}
+	if isErr, _ := result["isError"].(bool); !isErr {
+		t.Fatalf("search_code should reject ambiguous repo name: %+v", result)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "ambiguous") {
+		t.Errorf("error should explain ambiguous repo name, got: %s", text)
+	}
+}
+
 // Regression: filters must be pushed into SQL so that max_results (LIMIT)
 // applies after filtering. Filtering in Go after a global LIMIT can drop all
 // eligible results.

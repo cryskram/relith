@@ -330,11 +330,19 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (TraceBundle, erro
 		bundle.RelatedEdges = append(bundle.RelatedEdges, relatedEdges[edge])
 	}
 	sort.Slice(bundle.RelatedEdges, func(i, j int) bool {
-		if bundle.RelatedEdges[i].Weight == bundle.RelatedEdges[j].Weight {
-			return bundle.RelatedEdges[i].SourceDocID < bundle.RelatedEdges[j].SourceDocID
+		left, right := bundle.RelatedEdges[i], bundle.RelatedEdges[j]
+		if left.Weight != right.Weight {
+			return left.Weight > right.Weight
 		}
-		return bundle.RelatedEdges[i].Weight > bundle.RelatedEdges[j].Weight
+		if left.SourceDocID != right.SourceDocID {
+			return left.SourceDocID < right.SourceDocID
+		}
+		return left.TargetDocID < right.TargetDocID
 	})
+	edgeLimit := min(maxResults*2, 40)
+	if len(bundle.RelatedEdges) > edgeLimit {
+		bundle.RelatedEdges = bundle.RelatedEdges[:edgeLimit]
+	}
 
 	if len(symbolHits) > maxResults {
 		symbolHits = symbolHits[:maxResults]

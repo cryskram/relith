@@ -22,15 +22,23 @@ func (s *Server) handleSearchCode(ctx context.Context, params map[string]any) Ca
 		return s.errorContent("query is required")
 	}
 
-	ok, err := s.hasRepos(ctx)
-	if err != nil {
-		return s.errorContent("check repos: " + err.Error())
-	}
-	if !ok {
-		return s.textContent("No results found. " + noReposHelp)
+	repoName := strParam(params, "repo_name")
+	if repoName != "" {
+		repo, err := s.findRepo(ctx, repoName)
+		if err != nil {
+			return s.errorContent(err.Error())
+		}
+		repoName = repo.Name
+	} else {
+		ok, err := s.hasRepos(ctx)
+		if err != nil {
+			return s.errorContent("check repos: " + err.Error())
+		}
+		if !ok {
+			return s.textContent("No results found. " + noReposHelp)
+		}
 	}
 
-	repoName := strParam(params, "repo_name")
 	language := strParam(params, "language")
 	maxResults := intParam(params, "max_results", 20)
 
@@ -141,6 +149,13 @@ func (s *Server) handleTraceContext(ctx context.Context, params map[string]any) 
 	}
 
 	repoName := strParam(params, "repo_name")
+	if repoName != "" {
+		repo, err := s.findRepo(ctx, repoName)
+		if err != nil {
+			return s.errorContent(err.Error())
+		}
+		repoName = repo.Name
+	}
 	maxResults := intParam(params, "max_results", 8)
 	bundle, err := s.reasoner.Trace(ctx, reasoning.TraceRequest{Query: query, RepoName: repoName, MaxResults: maxResults})
 	if err != nil {
@@ -655,12 +670,28 @@ func (s *Server) findRepo(ctx context.Context, repoName string) (db.Repository, 
 	if err != nil {
 		return db.Repository{}, fmt.Errorf("list repos: %v", err)
 	}
-	for _, r := range repos {
-		if r.Name == repoName {
-			return r, nil
+
+	var exact, folded []db.Repository
+	for _, repo := range repos {
+		if repo.Name == repoName {
+			exact = append(exact, repo)
+		} else if strings.EqualFold(repo.Name, repoName) {
+			folded = append(folded, repo)
 		}
 	}
-	return db.Repository{}, fmt.Errorf("repository not found: %s", repoName)
+	if len(exact) == 1 {
+		return exact[0], nil
+	}
+	if len(exact) > 1 {
+		return db.Repository{}, fmt.Errorf("repository name %q is ambiguous; use a unique registered name", repoName)
+	}
+	if len(folded) == 1 {
+		return folded[0], nil
+	}
+	if len(folded) > 1 {
+		return db.Repository{}, fmt.Errorf("repository name %q is ambiguous; use the exact registered spelling", repoName)
+	}
+	return db.Repository{}, fmt.Errorf("repository not found: %s; use list_repositories to find the registered name", repoName)
 }
 
 func lineWindow(content string, line, radius int) string {
