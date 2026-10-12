@@ -45,8 +45,8 @@ Use one pinned Pi model and thinking level for all runs. Use the exact same prom
 - **Control:** disable only the `relith` project MCP entry in `/mcp` (or set that entry's `enabled` to `false`) and run the task using Pi's normal tools.
 - **Treatment:** enable `relith` and rerun the identical prompt. Let Pi choose whether and how to use it; do not force extra context into the prompt.
 - Keep any other Pi settings and MCP servers identical in both conditions. If another server can answer the same code questions, disable it in both arms or document it as a confounder. For repository-only tasks, exclude web tools from both arms so internet retrieval does not contaminate the comparison.
-- **A disabled MCP server is not a filesystem sandbox.** If a control prompt must not use Relith, an unrestricted `bash` tool can still start `relithmcp` directly or inspect indexed sibling repos. For cross-project comparisons, enforce filesystem isolation for the control (not just `enabled: false` or `--exclude-tools`), and inspect tool arguments/results for bypasses before scoring it.
-- Run the prompts in [`../bench/pi-context-tasks.md`](../bench/pi-context-tasks.md). Start with one paired run per task; repeat pairs if the first result is noisy and the additional model calls are acceptable.
+- **A disabled MCP server is not a filesystem sandbox.** If a control prompt must not use Relith, an unrestricted `bash` tool can still start `relithmcp` directly or inspect indexed sibling repos. For cross-project comparisons, give both arms a rooted, read-only workspace interface and allowlist only its tools in control; treatment gets the same tools plus direct Relith retrieval. `bench/readonly-workspace-mcp.py` exposes tracked source files under one repo root and rejects traversal. The control `--tools` list must also omit every `mcp__relith__*` name; a later replay showed that leaving those names in the allowlist can expose them despite `enabled: false`. Audit tool calls before scoring.
+- Run same-repo prompts in [`../bench/pi-context-tasks.md`](../bench/pi-context-tasks.md) and cross-project prompts in [`../bench/pi-cross-project-tasks.md`](../bench/pi-cross-project-tasks.md). Start with one paired run per task; repeat pairs if the first result is noisy and the additional model calls are acceptable.
 
 Pi's JSON event mode provides provider-reported usage without requiring us to scrape private session history. Example for one task (repeat with a different task prompt):
 
@@ -126,3 +126,23 @@ This is a valid **tool-isolated retrieval diagnostic**, not a natural-workflow t
 Three follow-up changes target the observed friction: repo-name lookup now accepts a unique case-insensitive match (and rejects ambiguous matches), lowercase words such as `and` are treated as plain-language terms while explicit FTS5 boolean operators must be uppercase, and `trace_context` sorts graph edges deterministically and returns at most `2 × max_results` (max 40).
 
 A local MCP smoke check for `repo_name="VeriDB"` succeeded and returned canonical `veridb` results. With the same `trace_context` query and `max_results=2`, the response fell from **17,402 characters / 71 graph edges** to **4,699 characters / 4 edges**. An exploratory fresh Pi treatment using the hybrid `trace_context` tool made 2 trace calls and 6 file reads (8 total), cost **$0.00755**, and returned a complete answer. The earlier search-heavy treatment used 11 searches plus 7 file reads (18 calls) and cost $0.00957. That suggests the guided trace path may cut cost by about 21%, but it is a **single, differently-routed treatment comparison**, not a paired benchmark or proof of general token savings.
+
+## Three-task rooted-workspace evaluation — 2026-10-12
+
+Three fresh matched task pairs ran in Querion with `opencode-go/deepseek-v4.1-flash`, thinking `high`. Both arms used the read-only `querionfs` MCP rooted to Querion's tracked source; the treatment additionally had Relith search/trace/read tools. No Bash, native file access, codemode, web, or database tools were in the allowlist. Control answers were limited to Querion; treatment could retrieve Relith/VeriDB source. Relith indexed `relith` (125 files), `querion` (56 files/264 chunks), and `veridb` (53 files/523 chunks).
+
+| Provider-reported mean per task | Control | Relith enabled | Change |
+|---|---:|---:|---:|
+| Input tokens | 22,629 | 51,636 | +128% |
+| Cache-read tokens | 65,621 | 343,339 | +423% |
+| Output tokens | 4,549 | 8,894 | +95.5% |
+| Total tokens (includes cache reads) | 92,800 | 403,869 | +335% |
+| Provider-reported cost | $0.006321 | $0.014112 | +123% |
+
+Mean paired percentage deltas were +312.8% for total tokens and +119.7% for cost. Manual rubric scores were **15/18 control vs. 17/18 treatment**: controls answered the Querion half accurately and abstained on Relith; treatment mostly completed both sides. The small quality gain did not offset the cost increase. Treatment averaged 11.3 `search_code`, 4.7 `get_file_content`, and 1.3 `trace_context` calls per task. Task 3 drove the cost: it made **29 `search_code` calls**, including three FTS syntax errors on punctuation-heavy code queries, and cost $0.0262 versus $0.0065 control.
+
+The FTS errors exposed another query-builder weakness: punctuation inside ordinary code-search prose (parentheses, pointer `*`, and hyphenated words) caused the full string to be passed to FTS5 as raw syntax. The parser now treats such prose as literal terms, reserves uppercase boolean operators for explicit FTS syntax, and supports an explicit `fts:` raw-query prefix. Unit/integration tests and local MCP smoke checks passed after the fix. This fix came after the three-task run, so its tool-call/cost figures do not include the corrected parser.
+
+### Targeted post-FTS replay
+
+One fresh Task 3 pair was rerun with the corrected parser and stricter tool exposure: control's allowlist omitted Relith names entirely, while treatment had only `trace_context` and `get_file_content` plus the same Querion workspace tools. Control cost **$0.00593** and scored 5/6; treatment cost **$0.01143**, made 6 trace calls + 6 file reads, and also scored 5/6. This validates the restricted control and FTS parsing, but it still does not demonstrate token savings or an answer-quality win. Treatment lost one rubric point for implying Querion's shared bearer token identifies a session owner; the schema has no per-client author field. It was run using Pi's raw binary with built-in MCP only after the Nix `pi` wrapper failed to load its configured MCP-panel extension (`Cannot find module './panel.ts'`); no model request was made in the failed startup attempts, and no global config was changed.
