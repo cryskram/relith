@@ -162,23 +162,41 @@ func TestServerCallSearchCodeHandlesNaturalQueryAndRepoCase(t *testing.T) {
 	repo := fdb.CreateRepo("/tmp/veridb", "veridb")
 	doc := fdb.CreateDocument(repo.ID, "query.go", "Go")
 	fdb.CreateChunk(doc.ID, 0, "query result redaction and audit output")
+	fdb.CreateChunk(doc.ID, 1, "func (s *Server) findRepo(repoName string) {}")
+	fdb.CreateChunk(doc.ID, 2, "contextStore.Save(ctx, contextstore.SaveRequest)")
+	fdb.CreateChunk(doc.ID, 3, "EqualFold repo_name case-insensitive")
 
-	requests := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_code","arguments":{"query":"redaction and audit; output","repo_name":"VeriDB"}}}
-`
-	responses := runServer(t, fdb, requests)
-	resp := byID(t, responses, "1")
-	if resp.Error != nil {
-		t.Fatalf("search_code error: %+v", resp.Error)
-	}
-	result, ok := resp.Result.(map[string]any)
-	if !ok {
-		t.Fatalf("expected object result, got %T", resp.Result)
-	}
-	if isErr, _ := result["isError"].(bool); isErr {
-		t.Fatalf("search_code returned isError: %+v", result)
-	}
-	if text := resultText(t, result); !strings.Contains(text, "query.go") {
-		t.Fatalf("natural query with repo-name case variant missed the indexed file: %s", text)
+	for _, query := range []string{
+		"redaction and audit; output",
+		"func (s *Server) findRepo",
+		"contextStore.Save(ctx, contextstore.SaveRequest",
+		"EqualFold repo_name case-insensitive",
+	} {
+		request, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{
+				"name":      "search_code",
+				"arguments": map[string]any{"query": query, "repo_name": "VeriDB"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		responses := runServer(t, fdb, string(request)+"\n")
+		resp := byID(t, responses, "1")
+		if resp.Error != nil {
+			t.Fatalf("search_code error for %q: %+v", query, resp.Error)
+		}
+		result, ok := resp.Result.(map[string]any)
+		if !ok {
+			t.Fatalf("expected object result for %q, got %T", query, resp.Result)
+		}
+		if isErr, _ := result["isError"].(bool); isErr {
+			t.Fatalf("search_code returned isError for %q: %+v", query, result)
+		}
+		if text := resultText(t, result); !strings.Contains(text, "Repo: veridb") || !strings.Contains(text, "query.go") {
+			t.Fatalf("query %q missed the canonical repo/file: %s", query, text)
+		}
 	}
 }
 

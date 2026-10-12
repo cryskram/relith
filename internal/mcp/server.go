@@ -180,11 +180,11 @@ func (s *Server) handleToolsList(ctx context.Context, req JSONRPCRequest) {
 	tools := []Tool{
 		{
 			Name:        "search_code",
-			Description: "Full-text search across indexed repositories. Returns matching code snippets with file paths, canonical repo names, and relevance scores. repo_name accepts an exact name or an unambiguous case-insensitive match; use list_repositories to discover names. Plain-language terms are prefix-expanded and ANDed by default, so use a few discriminative keywords; write FTS5 boolean operators in uppercase (AND, OR, NOT, NEAR).",
+			Description: "Full-text search across indexed repositories. Returns matching code snippets with file paths, canonical repo names, and relevance scores. repo_name accepts an exact name or an unambiguous case-insensitive match; use list_repositories to discover names. Plain-language terms are prefix-expanded and ANDed by default, so use a few discriminative keywords; write FTS5 boolean operators in uppercase (AND, OR, NOT, NEAR), or prefix a raw FTS5 expression with fts:.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"query": {"type": "string", "description": "Search with a few keywords (terms are prefix-expanded and ANDed by default), or use FTS5 boolean operators in uppercase (AND, OR, NOT, NEAR)"},
+					"query": {"type": "string", "description": "Search with a few keywords (terms are prefix-expanded and ANDed by default); use uppercase FTS5 boolean operators or prefix raw FTS5 syntax with fts:"},
 					"repo_name": {"type": "string", "description": "Optional: filter by exact repository name or unambiguous case-insensitive match"},
 					"language": {"type": "string", "description": "Optional: filter by programming language (e.g. Go, Python, JavaScript)"},
 					"max_results": {"type": "integer", "description": "Maximum results to return (default 20)", "default": 20}
@@ -247,7 +247,7 @@ func (s *Server) handleToolsList(ctx context.Context, req JSONRPCRequest) {
 				"type": "object",
 				"properties": {
 					"repo_name": {"type": "string", "description": "Repository to search"},
-					"query": {"type": "string", "description": "A few keywords (terms are ANDed by default) or FTS5 query with uppercase boolean operators (AND, OR, NOT, NEAR)"},
+					"query": {"type": "string", "description": "A few keywords (terms are ANDed by default), uppercase FTS5 boolean operators, or raw FTS5 syntax prefixed with fts:"},
 					"max_results": {"type": "integer", "default": 5, "description": "Maximum notes to return (maximum 20)"}
 				},
 				"required": ["repo_name", "query"]
@@ -300,7 +300,7 @@ func (s *Server) handleToolsList(ctx context.Context, req JSONRPCRequest) {
 		},
 		{
 			Name:        "trace_context",
-			Description: "Trace what leads to a behavior by combining full-text search, AST symbol matches, references, and graph-linked files into one reasoning bundle. repo_name accepts an exact or unambiguous case-insensitive match; use a few search keywords (terms are ANDed by default) and uppercase FTS5 operators. Returns at most max_results related files and twice that many graph edges.",
+			Description: "Trace what leads to a behavior by combining full-text search, AST symbol matches, references, and graph-linked files into one reasoning bundle. repo_name accepts an exact or unambiguous case-insensitive match; use a few search keywords (terms are ANDed by default) and uppercase FTS5 boolean operators. Returns at most max_results related files and twice that many graph edges.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {

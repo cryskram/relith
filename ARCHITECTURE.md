@@ -658,6 +658,7 @@ Raw query: "auth middleware"
      ├── Multiple terms → "t1" "t2" (AND by default)
      ├── Quoted → preserved as phrase
      ├── Has explicit uppercase FTS5 operators (AND, OR, NOT, NEAR) → passthrough
+     ├── Explicit `fts:` prefix → raw FTS5 expression
      ├── Lowercase words such as "and" in prose → quoted as literal terms
      │
      ▼

@@ -11,7 +11,7 @@ func TestBuildMatchQuery(t *testing.T) {
 		{name: "empty", input: "", want: ""},
 		{name: "whitespace only", input: "   ", want: ""},
 		{name: "single term", input: "sqlite", want: `"sqlite"*`},
-		{name: "single term with internal quote passes through", input: `us"er`, want: `us"er`},
+		{name: "unbalanced quote is escaped as plain text", input: `us"er`, want: `"us""er"*`},
 		{name: "multi term AND with per-term prefix", input: "index build", want: `"index"* "build"*`},
 		{name: "multi term collapses whitespace", input: "  index   build  ", want: `"index"* "build"*`},
 		{name: "multi term AND", input: "a b", want: `"a"* "b"*`},
@@ -26,7 +26,10 @@ func TestBuildMatchQuery(t *testing.T) {
 		{name: "quoted multi-term AND passthrough", input: `"a" "b"`, want: `"a" "b"`},
 		{name: "lowercase conjunction is plain language", input: "foo and bar", want: `"foo"* "and"* "bar"*`},
 		{name: "natural sentence with punctuation", input: "redaction happens after query and audit; output", want: `"redaction"* "happens"* "after"* "query"* "and"* "audit;"* "output"*`},
-		{name: "parentheses passthrough", input: "(foo OR bar)", want: "(foo OR bar)"},
+		{name: "code signature punctuation is plain language", input: "func (s *Server) findRepo", want: `"func"* "(s"* "*Server)"* "findRepo"*`},
+		{name: "hyphenated words are plain language", input: "repo_name case-insensitive", want: `"repo_name"* "case-insensitive"*`},
+		{name: "explicit raw fts prefix", input: "fts:content:foo", want: "content:foo"},
+		{name: "boolean grouping passthrough", input: "(foo OR bar)", want: "(foo OR bar)"},
 		{name: "star passthrough", input: "foo*", want: "foo*"},
 		{name: "leading dash passthrough", input: "-foo", want: "-foo"},
 	}
@@ -76,7 +79,10 @@ func TestHasFTS5Operators(t *testing.T) {
 		{input: "foo NEAR bar", want: true},
 		{input: "foo*", want: true},
 		{input: `"phrase"`, want: true},
-		{input: "(foo)", want: true},
+		{input: "(foo)", want: false},
+		{input: "func (s *Server) findRepo", want: false},
+		{input: "repo_name case-insensitive", want: false},
+		{input: `us"er`, want: false},
 	}
 
 	for _, tt := range tests {
