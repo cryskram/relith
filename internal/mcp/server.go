@@ -74,6 +74,7 @@ func (s *Server) registerTools() {
 	s.tools["find_symbol"] = s.handleFindSymbol
 	s.tools["find_references"] = s.handleFindReferences
 	s.tools["trace_context"] = s.handleTraceContext
+	s.tools["get_context_bundle"] = s.handleGetContextBundle
 	s.tools["get_file_outline"] = s.handleGetFileOutline
 	s.tools["get_symbol_definition"] = s.handleGetSymbolDefinition
 	s.tools["find_callees"] = s.handleFindCallees
@@ -310,6 +311,24 @@ func (s *Server) handleToolsList(ctx context.Context, req JSONRPCRequest) {
 				},
 				"required": ["query"]
 			}`),
+		},
+		{
+			Name:        "get_context_bundle",
+			Description: "Return one compact, bounded context pack for a repository query: FTS-ranked excerpts merged with symbols, references, and a small graph neighborhood. Supply up to 3 short focus_queries for distinct facets in the same call; terms within each query are ANDed. Prefer this over repeated search_code/get_file_content calls. Each result separates the canonical repo_name from the repo-relative path; pass them separately to get_file_content when full source is essential.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"query": {"type": "string", "description": "Behavior or a few discriminative search terms"},
+					"repo_name": {"type": "string", "description": "Optional exact or unambiguous case-insensitive repository name"},
+					"focus_queries": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Optional short subqueries for distinct facets; terms within each are ANDed"},
+					"max_files": {"type": "integer", "description": "Maximum files/excerpts to include (default 3, maximum 5)", "default": 3}
+				},
+				"required": ["query"]
+			}`),
+			Annotations: &ToolAnnotations{
+				ReadOnlyHint: boolHint(true), DestructiveHint: boolHint(false),
+				IdempotentHint: boolHint(true), OpenWorldHint: boolHint(false),
+			},
 		},
 		{
 			Name:        "get_file_outline",

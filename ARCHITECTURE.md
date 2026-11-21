@@ -546,6 +546,7 @@ The MCP server (`relithmcp`) implements the [Model Context Protocol](https://mod
 | `find_symbol`         | Search symbols by name prefix                    | `name` (required), `kind` (optional), `repo_name` (optional)                                  |
 | `find_references`     | Call-site candidates for a symbol name (heuristic, name co-occurrence, not type-resolved) | `name` (required), `repo_name` (optional)                                                     |
 | `trace_context`       | Combine search + symbols + graph into one bundle | `query` (required), `repo_name` (optional), `max_results` (default 8; related edges capped at 2×) |
+| `get_context_bundle`  | One bounded first-pass bundle of deduplicated snippets + structural matches | `query` (required), `repo_name` (optional), `max_files` (default 3, max 5) |
 | `get_file_outline`    | Symbols and refs in a file (metadata + chunks)   | `repo_name` (required), `path` (required)                                                      |
 | `get_symbol_definition`| Find exact definition of a symbol               | `name` (required), `repo_name` (optional), `kind` (optional), `max_results` (default 10)       |
 | `find_callees`        | Functions called inside a symbol's definition    | `name` (required), `repo_name` (optional), `max_results` (default 15)                          |

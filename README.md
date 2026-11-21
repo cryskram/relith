@@ -142,7 +142,7 @@ These shell out to your system `git`, so they always match the repo's real state
 | **Files** | `get_file_content`, `get_file_outline`, `get_file_tree`, `get_repo_summary` |
 | **Graph** | `get_related_files`, `list_hub_files`, `query_graph`, `get_architecture`, `trace_dependency` |
 | **Git** | `get_recent_commits`, `get_file_history`, `get_blame`, `get_diff` |
-| **Reasoning** | `trace_context`, `get_symbol_definition`, `list_repositories` |
+| **Reasoning** | `trace_context`, `get_context_bundle`, `get_symbol_definition`, `list_repositories` |
 | **Shared context** | `save_context`, `search_context`, `archive_context` |
 
 ### Manual setup
