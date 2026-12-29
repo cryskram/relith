@@ -6,7 +6,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 )
 
 type Querier interface {
@@ -20,18 +19,10 @@ type Querier interface {
 	DeleteRefsByDoc(ctx context.Context, docID int64) error
 	DeleteSymbolsByDoc(ctx context.Context, docID int64) error
 	FindRefs(ctx context.Context, arg FindRefsParams) ([]FindRefsRow, error)
-	FindRefsByName(ctx context.Context, dollar_1 sql.NullString) ([]FindRefsByNameRow, error)
-	FindRefsByNameAndRepo(ctx context.Context, arg FindRefsByNameAndRepoParams) ([]FindRefsByNameAndRepoRow, error)
 	FindSymbols(ctx context.Context, arg FindSymbolsParams) ([]FindSymbolsRow, error)
-	FindSymbolsByName(ctx context.Context, dollar_1 sql.NullString) ([]FindSymbolsByNameRow, error)
-	FindSymbolsByNameAndKind(ctx context.Context, arg FindSymbolsByNameAndKindParams) ([]FindSymbolsByNameAndKindRow, error)
-	FindSymbolsByRepo(ctx context.Context, arg FindSymbolsByRepoParams) ([]FindSymbolsByRepoRow, error)
-	FindSymbolsByRepoAndKind(ctx context.Context, arg FindSymbolsByRepoAndKindParams) ([]FindSymbolsByRepoAndKindRow, error)
-	GetChunkCountsByRepo(ctx context.Context, repoID int64) ([]GetChunkCountsByRepoRow, error)
 	GetDocument(ctx context.Context, id int64) (Document, error)
 	GetDocumentByPath(ctx context.Context, arg GetDocumentByPathParams) (Document, error)
 	GetDocumentNeighbors(ctx context.Context, arg GetDocumentNeighborsParams) ([]GetDocumentNeighborsRow, error)
-	GetGraphEdges(ctx context.Context, arg GetGraphEdgesParams) ([]GetGraphEdgesRow, error)
 	GetGraphEdgesFromTable(ctx context.Context, repoID int64) ([]GetGraphEdgesFromTableRow, error)
 	GetHubFiles(ctx context.Context, arg GetHubFilesParams) ([]GetHubFilesRow, error)
 	GetRepo(ctx context.Context, id int64) (Repository, error)

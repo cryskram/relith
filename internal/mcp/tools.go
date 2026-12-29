@@ -90,7 +90,7 @@ func (s *Server) findDocument(ctx context.Context, repo db.Repository, path stri
 // none explains an empty result, which may just mean nothing is indexed yet.
 func (s *Server) none(ctx context.Context, message string) CallToolResult {
 	if repos, err := s.queries.ListRepos(ctx); err == nil && len(repos) == 0 {
-		message += " " + noReposHelp
+		message += " (" + noReposHelp + ")"
 	}
 	return s.textContent(message)
 }

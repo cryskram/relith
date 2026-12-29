@@ -44,7 +44,7 @@ func (idx *Indexer) BuildGraphForRepo(ctx context.Context, repoID int64, repoPat
 	if err := insertImportEdges(ctx, tx, repoID, imports); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(insertReferenceEdges, "", ""), repoID); err != nil {
+	if _, err := tx.ExecContext(ctx, referenceEdgesOfRepo, repoID); err != nil {
 		return fmt.Errorf("store reference edges: %w", err)
 	}
 	return tx.Commit()
@@ -76,40 +76,53 @@ func (idx *Indexer) updateGraphForFile(ctx context.Context, repoID int64, repoPa
 	if err := insertImportEdges(ctx, tx, repoID, imports); err != nil {
 		return err
 	}
-	const (
-		namesInFile = `AND s2.name IN (SELECT name FROM refs WHERE doc_id = ?2 UNION SELECT name FROM symbols WHERE doc_id = ?2)`
-		edgeOfFile  = `AND (r.doc_id = ?2 OR s.doc_id = ?2)`
-	)
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(insertReferenceEdges, namesInFile, edgeOfFile), repoID, docID); err != nil {
-		return fmt.Errorf("store reference edges: %w", err)
+	for _, query := range []string{referenceEdgesFromFile, referenceEdgesToFile} {
+		if _, err := tx.ExecContext(ctx, query, repoID, docID); err != nil {
+			return fmt.Errorf("store reference edges: %w", err)
+		}
 	}
 	return tx.Commit()
 }
 
-// insertReferenceEdges links files that call a name to the files defining it.
+// referenceEdges builds the statement that links files calling a name to the
+// files defining it. defs yields the symbols s in documents d to consider, calls
+// joins refs r with defs. CROSS JOIN pins the join order: left to itself, SQLite
+// may try every name against every file.
+//
 // Names defined in more than 20 files (init, String, ...) say nothing about
 // structure and would dominate the graph; each file keeps its 25 strongest
 // links so that large repositories stay bounded.
-const insertReferenceEdges = `
+func referenceEdges(defs, calls string) string {
+	return `
+WITH defs AS MATERIALIZED (
+  SELECT s.name, s.doc_id FROM ` + defs + ` WHERE d.repo_id = ?1 GROUP BY s.name, s.doc_id
+),
+common AS MATERIALIZED (
+  SELECT name FROM defs GROUP BY name HAVING COUNT(*) > 20
+),
+links AS (
+  SELECT r.doc_id AS source, defs.doc_id AS target, COUNT(*) AS weight FROM ` + calls + `
+    AND r.doc_id != defs.doc_id AND r.name NOT IN (SELECT name FROM common)
+  GROUP BY r.doc_id, defs.doc_id
+)
 INSERT OR IGNORE INTO graph_edges (repo_id, source_doc_id, target_doc_id, kind, weight)
 SELECT ?1, source, target, 'references', weight FROM (
-  SELECT r.doc_id AS source, s.doc_id AS target, COUNT(*) AS weight,
-    ROW_NUMBER() OVER (PARTITION BY r.doc_id ORDER BY COUNT(*) DESC, s.doc_id) AS position
-  FROM refs r
-  JOIN symbols s ON s.name = r.name
-  JOIN documents src ON src.id = r.doc_id
-  JOIN documents dst ON dst.id = s.doc_id
-  WHERE src.repo_id = ?1 AND dst.repo_id = ?1 AND src.id != dst.id
-    AND r.name IN (
-      SELECT s2.name FROM symbols s2
-      JOIN documents d2 ON d2.id = s2.doc_id
-      WHERE d2.repo_id = ?1 %s
-      GROUP BY s2.name
-      HAVING COUNT(DISTINCT s2.doc_id) <= 20
-    ) %s
-  GROUP BY r.doc_id, s.doc_id
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY source ORDER BY weight DESC, target) AS position FROM links
 )
 WHERE position <= 25`
+}
+
+var (
+	referenceEdgesOfRepo = referenceEdges(
+		`documents d CROSS JOIN symbols s ON s.doc_id = d.id`,
+		`documents src CROSS JOIN refs r ON r.doc_id = src.id CROSS JOIN defs ON defs.name = r.name WHERE src.repo_id = ?1`)
+	referenceEdgesFromFile = referenceEdges(
+		`(SELECT DISTINCT name FROM refs WHERE doc_id = ?2) n CROSS JOIN symbols s ON s.name = n.name CROSS JOIN documents d ON d.id = s.doc_id`,
+		`refs r CROSS JOIN defs ON defs.name = r.name WHERE r.doc_id = ?2`)
+	referenceEdgesToFile = referenceEdges(
+		`(SELECT DISTINCT name FROM symbols WHERE doc_id = ?2) n CROSS JOIN symbols s ON s.name = n.name CROSS JOIN documents d ON d.id = s.doc_id`,
+		`defs CROSS JOIN refs r ON r.name = defs.name CROSS JOIN documents src ON src.id = r.doc_id WHERE defs.doc_id = ?2 AND src.repo_id = ?1`)
+)
 
 func insertImportEdges(ctx context.Context, tx *sql.Tx, repoID int64, edges []GraphEdge) error {
 	err := batchExec(ctx, tx, "INSERT OR IGNORE INTO graph_edges (repo_id, source_doc_id, target_doc_id, kind, weight) VALUES ", 5, len(edges),

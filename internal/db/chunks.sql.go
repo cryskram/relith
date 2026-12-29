@@ -56,42 +56,6 @@ func (q *Queries) DeleteChunksByDoc(ctx context.Context, docID int64) error {
 	return err
 }
 
-const getChunkCountsByRepo = `-- name: GetChunkCountsByRepo :many
-SELECT d.id AS doc_id, COUNT(c.id) AS chunk_count
-FROM documents d
-LEFT JOIN chunks c ON c.doc_id = d.id
-WHERE d.repo_id = ?
-GROUP BY d.id
-`
-
-type GetChunkCountsByRepoRow struct {
-	DocID      int64 `json:"doc_id"`
-	ChunkCount int64 `json:"chunk_count"`
-}
-
-func (q *Queries) GetChunkCountsByRepo(ctx context.Context, repoID int64) ([]GetChunkCountsByRepoRow, error) {
-	rows, err := q.db.QueryContext(ctx, getChunkCountsByRepo, repoID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GetChunkCountsByRepoRow{}
-	for rows.Next() {
-		var i GetChunkCountsByRepoRow
-		if err := rows.Scan(&i.DocID, &i.ChunkCount); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listChunks = `-- name: ListChunks :many
 SELECT id, doc_id, chunk_index, content, start_line FROM chunks
 WHERE doc_id = ?

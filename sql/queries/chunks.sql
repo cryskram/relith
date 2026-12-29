@@ -15,10 +15,3 @@ WHERE doc_id = ?;
 -- name: CountRepoChunks :one
 SELECT COUNT(*) FROM chunks
 WHERE doc_id IN (SELECT id FROM documents WHERE repo_id = ?);
-
--- name: GetChunkCountsByRepo :many
-SELECT d.id AS doc_id, COUNT(c.id) AS chunk_count
-FROM documents d
-LEFT JOIN chunks c ON c.doc_id = d.id
-WHERE d.repo_id = ?
-GROUP BY d.id;

@@ -214,10 +214,11 @@ func declEnd(lines []string, start int) int {
 					braces++
 				}
 			case '}':
+				if braces == 1 {
+					return i
+				}
 				if braces > 0 {
-					if braces--; braces == 0 {
-						return i
-					}
+					braces--
 				}
 			case ';':
 				if braces == 0 && parens <= 0 {

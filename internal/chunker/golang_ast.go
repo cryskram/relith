@@ -27,6 +27,9 @@ func GoChunkerAST(content string) []Chunk {
 			endLine: fset.PositionFor(node.End(), false).Line,
 		}
 		for _, name := range names {
+			if name.Name == "_" {
+				continue
+			}
 			pos := fset.PositionFor(name.Pos(), false)
 			d.symbols = append(d.symbols, Symbol{Name: name.Name, Kind: kind, Line: pos.Line - 1, Col: pos.Column - 1})
 		}

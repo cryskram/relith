@@ -287,30 +287,55 @@ func (s *Server) handleGetArchitecture(ctx context.Context, params map[string]an
 		sb.WriteString("\n" + hubs.Content[0].Text)
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT d.path, COUNT(*) AS imports
-		FROM graph_edges ge JOIN documents d ON d.id = ge.source_doc_id
-		WHERE ge.repo_id = ?1 AND ge.kind = 'imports'
-			AND NOT EXISTS (SELECT 1 FROM graph_edges u WHERE u.target_doc_id = d.id AND u.kind = 'imports')
-		GROUP BY d.id ORDER BY imports DESC, d.path LIMIT ?2`, repo.ID, maxResults)
+	entries, err := s.entryPoints(ctx, repo.ID)
 	if err != nil {
-		return s.errorContent(fmt.Sprintf("query entry points: %v", err))
+		return s.errorContent(fmt.Sprintf("find entry points: %v", err))
 	}
-	defer rows.Close()
-	header := "\nEntry points (import others, imported by none):\n"
-	for rows.Next() {
-		var path string
-		var imports int
-		if err := rows.Scan(&path, &imports); err != nil {
-			return s.errorContent(fmt.Sprintf("scan entry points: %v", err))
+	if len(entries) > 0 {
+		sb.WriteString("\nEntry points (import others, imported by none):\n")
+		for _, path := range sortedByCount(entries)[:min(len(entries), maxResults)] {
+			fmt.Fprintf(&sb, "%4d  %s\n", entries[path], path)
 		}
-		fmt.Fprintf(&sb, "%s%4d  %s\n", header, imports, path)
-		header = ""
-	}
-	if err := rows.Err(); err != nil {
-		return s.errorContent(fmt.Sprintf("query entry points: %v", err))
 	}
 	return s.textContent(sb.String())
+}
+
+// entryPoints returns files that import others but are not imported, with their
+// number of imports.
+func (s *Server) entryPoints(ctx context.Context, repoID int64) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT src.path, dst.path
+		FROM graph_edges ge
+		JOIN documents src ON src.id = ge.source_doc_id
+		JOIN documents dst ON dst.id = ge.target_doc_id
+		WHERE ge.repo_id = ? AND ge.kind = 'imports'`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	// Go imports packages, so one imported file stands for its whole directory.
+	unit := func(path string) string {
+		if filepath.Ext(path) == ".go" {
+			return filepath.Dir(path)
+		}
+		return path
+	}
+	imports, imported := map[string]int{}, map[string]bool{}
+	for rows.Next() {
+		var source, target string
+		if err := rows.Scan(&source, &target); err != nil {
+			return nil, err
+		}
+		imports[source]++
+		imported[unit(target)] = true
+	}
+	for path := range imports {
+		if imported[unit(path)] {
+			delete(imports, path)
+		}
+	}
+	return imports, rows.Err()
 }
 
 func writeLanguages(sb *strings.Builder, docs []db.Document) {

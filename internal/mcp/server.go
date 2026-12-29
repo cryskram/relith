@@ -301,7 +301,7 @@ func (s *Server) writeJSON(resp JSONRPCResponse) {
 	}
 }
 
-const noReposHelp = "No repositories are tracked yet. Add one with `relith repo add <path>`, then run `relith index`."
+const noReposHelp = "no repositories are tracked yet: add one with `relith repo add <path>`, then run `relith index`"
 
 func (s *Server) textContent(text string) CallToolResult {
 	return CallToolResult{

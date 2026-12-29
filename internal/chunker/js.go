@@ -43,7 +43,7 @@ func matchJSDecl(line string) (name, kind string) {
 	if m := jsArrowPatShort.FindStringSubmatch(line); m != nil {
 		return m[1], "function"
 	}
-	if m := jsMethodPat.FindStringSubmatch(line); m != nil && !jsKeywords[m[1]] {
+	if m := jsMethodPat.FindStringSubmatch(line); len(m) > 1 && !jsKeywords[m[1]] {
 		return m[1], "function"
 	}
 	return "", ""
