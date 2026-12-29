@@ -38,9 +38,12 @@ func run() error {
 	}
 	defer database.Close()
 
-	server := mcp.NewServer(database, slogLogger, *cfg)
-
 	ctx := context.Background()
+	if err := db.Migrate(ctx, database); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+
+	server := mcp.NewServer(database, slogLogger, *cfg)
 	if err := server.Run(ctx); err != nil {
 		return fmt.Errorf("mcp server: %w", err)
 	}

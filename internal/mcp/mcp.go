@@ -77,11 +77,6 @@ func boolHint(value bool) *bool {
 	return &value
 }
 
-type CallToolRequest struct {
-	Name      string         `json:"name"`
-	Arguments map[string]any `json:"arguments"`
-}
-
 type CallToolResult struct {
 	Content []ToolContent `json:"content"`
 	IsError bool          `json:"isError"`

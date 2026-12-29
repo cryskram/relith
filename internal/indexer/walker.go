@@ -253,18 +253,13 @@ func addNestedIgnoreFile(matcher *gitignore.Matcher, dir, relDir string) error {
 }
 
 func ReadFileContent(path string, maxSize int64) (string, error) {
-	if maxSize > 0 {
-		info, err := os.Stat(path)
-		if err != nil {
-			return "", err
-		}
-		if info.Size() > maxSize {
-			return "", nil
-		}
-	}
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	if info.Size() > maxSize {
+		return "", fmt.Errorf("%s is larger than %d bytes", path, maxSize)
+	}
+	data, err := os.ReadFile(path)
+	return string(data), err
 }
