@@ -13,28 +13,11 @@ var (
 )
 
 func RubyChunker(content string) []Chunk {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 {
-		return nil
-	}
-	decls := findRubyDecls(lines)
-	chunks := jsDeclsToChunks(lines, toJSDeclsFromRuby(decls))
-	if chunks == nil {
-		return lineBasedChunk(content, 50, 0)
-	}
-	return chunks
+	return chunkDecls(content, findRubyDecls)
 }
 
-type rubyDecl struct {
-	line    int
-	endLine int
-	name    string
-	kind    string
-	col     int
-}
-
-func findRubyDecls(lines []string) []rubyDecl {
-	var decls []rubyDecl
+func findRubyDecls(lines []string) []decl {
+	var decls []decl
 	keywordStack := make([]string, 0)
 	i := 0
 	for i < len(lines) {
@@ -111,12 +94,9 @@ func findRubyDecls(lines []string) []rubyDecl {
 				}
 			}
 
-			decls = append(decls, rubyDecl{
-				line:    i,
-				endLine: endLine,
-				name:    name,
-				kind:    kind,
-				col:     col,
+			decls = append(decls, decl{
+				startLine: i, endLine: endLine, line: i,
+				col: col, name: name, kind: kind,
 			})
 			i = endLine + 1
 			keywordStack = keywordStack[:0]
@@ -129,6 +109,9 @@ func findRubyDecls(lines []string) []rubyDecl {
 }
 
 func isRubyStartKeyword(trimmed string) bool {
+	if strings.HasSuffix(trimmed, " do") || strings.Contains(trimmed, " do |") {
+		return true
+	}
 	if strings.HasPrefix(trimmed, "def ") || strings.HasPrefix(trimmed, "class ") ||
 		strings.HasPrefix(trimmed, "module ") {
 		return true

@@ -11,6 +11,7 @@ var (
 	javaMethodPrefix  = regexp.MustCompile(`(?m)^\s*(?:public|private|protected|static|abstract|final|synchronized|native|strictfp)\s`)
 	javaAnnotation    = regexp.MustCompile(`^\s*@\w+`)
 	javaSkipPat       = regexp.MustCompile(`(?i)^\s*(package|import)\s`)
+	javaIdent         = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 	javaKeywords      = map[string]bool{
 		"if": true, "for": true, "while": true, "switch": true, "catch": true,
 		"new": true, "return": true, "throw": true, "assert": true,
@@ -19,29 +20,11 @@ var (
 )
 
 func JavaChunker(content string) []Chunk {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 {
-		return nil
-	}
-
-	decls := findJavaDecls(lines)
-	chunks := jsDeclsToChunks(lines, toJSDeclsFromJava(decls))
-	if chunks == nil {
-		return lineBasedChunk(content, 50, 0)
-	}
-	return chunks
+	return chunkDecls(content, findJavaDecls)
 }
 
-type javaDecl struct {
-	line    int
-	endLine int
-	name    string
-	kind    string
-	col     int
-}
-
-func findJavaDecls(lines []string) []javaDecl {
-	var decls []javaDecl
+func findJavaDecls(lines []string) []decl {
+	var decls []decl
 	annotationLine := -1
 	i := 0
 	for i < len(lines) {
@@ -80,7 +63,7 @@ func findJavaDecls(lines []string) []javaDecl {
 				kind = "annotation"
 			}
 			found = true
-		} else if n, ok := extractJavaMethod(trimmed, raw); ok {
+		} else if n, ok := extractJavaMethod(trimmed); ok {
 			name, kind = n, "function"
 			found = true
 		}
@@ -104,29 +87,10 @@ func findJavaDecls(lines []string) []javaDecl {
 				col = 0
 			}
 
-			endLine := i
-			if strings.ContainsRune(raw, '{') {
-				endLine = findMatchingBrace(lines, i)
-			} else if strings.ContainsRune(raw, ';') {
-				endLine = i
-			} else {
-				for j := i + 1; j < len(lines); j++ {
-					if strings.ContainsRune(lines[j], '{') {
-						endLine = findMatchingBrace(lines, j)
-						break
-					}
-					if strings.TrimSpace(lines[j]) != "" && !javaAnnotation.MatchString(strings.TrimSpace(lines[j])) {
-						break
-					}
-				}
-			}
-
-			decls = append(decls, javaDecl{
-				line:    declLine,
-				endLine: endLine,
-				name:    name,
-				kind:    kind,
-				col:     col,
+			endLine := declEnd(lines, i)
+			decls = append(decls, decl{
+				startLine: declLine, endLine: endLine, line: i,
+				col: col, name: name, kind: kind,
 			})
 
 			i = endLine + 1
@@ -140,7 +104,7 @@ func findJavaDecls(lines []string) []javaDecl {
 	return decls
 }
 
-func extractJavaMethod(trimmed, raw string) (string, bool) {
+func extractJavaMethod(trimmed string) (string, bool) {
 	if !javaMethodPrefix.MatchString(trimmed) {
 		return "", false
 	}
@@ -162,7 +126,7 @@ func extractJavaMethod(trimmed, raw string) (string, bool) {
 
 	name := parts[len(parts)-1]
 
-	if !regexp.MustCompile(`^[A-Za-z_]\w*$`).MatchString(name) {
+	if !javaIdent.MatchString(name) {
 		return "", false
 	}
 

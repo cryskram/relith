@@ -7,6 +7,7 @@ import (
 	"strings"
 )
 
+// GoChunkerAST returns nil when the file does not parse.
 func GoChunkerAST(content string) []Chunk {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", content, parser.ParseComments)
@@ -14,97 +15,65 @@ func GoChunkerAST(content string) []Chunk {
 		return nil
 	}
 
-	lines := strings.Split(content, "\n")
 	var decls []declInfo
+	add := func(node ast.Node, doc *ast.CommentGroup, kind string, names ...*ast.Ident) {
+		start := node.Pos()
+		if doc != nil {
+			start = doc.Pos()
+		}
+		// Unadjusted positions, so that //line directives cannot move us.
+		d := declInfo{
+			line:    fset.PositionFor(start, false).Line - 1,
+			endLine: fset.PositionFor(node.End(), false).Line,
+		}
+		for _, name := range names {
+			pos := fset.PositionFor(name.Pos(), false)
+			d.symbols = append(d.symbols, Symbol{Name: name.Name, Kind: kind, Line: pos.Line - 1, Col: pos.Column - 1})
+		}
+		decls = append(decls, d)
+	}
 
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
+	for _, d := range f.Decls {
+		switch d := d.(type) {
 		case *ast.FuncDecl:
-			name := d.Name.Name
 			kind := "function"
 			if d.Recv != nil {
 				kind = "method"
 			}
-			startPos := d.Pos()
-			if d.Doc != nil {
-				startPos = d.Doc.Pos()
-			}
-			startLine := fset.Position(startPos).Line - 1
-			col := fset.Position(d.Name.NamePos).Column - 1
-			startOffset := fset.Position(startPos).Offset
-			endOffset := fset.Position(d.End()).Offset
-			extracted := content[startOffset:endOffset]
-			actualEndLine := startLine + strings.Count(extracted, "\n")
-			decls = append(decls, declInfo{
-				line:    startLine,
-				endLine: actualEndLine + 1,
-				symbols: []Symbol{{Name: name, Kind: kind, Line: startLine, Col: col}},
-			})
+			add(d, d.Doc, kind, d.Name)
 		case *ast.GenDecl:
-			if d.Tok == token.IMPORT {
-				continue
-			}
+			grouped := d.Lparen.IsValid()
 			for _, spec := range d.Specs {
+				var node ast.Node = d
+				if grouped {
+					node = spec
+				}
+				doc := d.Doc
 				switch s := spec.(type) {
 				case *ast.TypeSpec:
-					name := s.Name.Name
+					if grouped {
+						doc = s.Doc
+					}
 					kind := "type"
-					if _, ok := s.Type.(*ast.StructType); ok {
+					switch s.Type.(type) {
+					case *ast.StructType:
 						kind = "struct"
-					} else if _, ok := s.Type.(*ast.InterfaceType); ok {
+					case *ast.InterfaceType:
 						kind = "interface"
 					}
-					startPos := s.Pos()
-					if d.Doc != nil {
-						startPos = d.Doc.Pos()
-					}
-					startLine := fset.Position(startPos).Line - 1
-					col := fset.Position(s.Name.NamePos).Column - 1
-					startOffset := fset.Position(startPos).Offset
-					endOffset := fset.Position(s.End()).Offset
-					extracted := content[startOffset:endOffset]
-					actualEndLine := startLine + strings.Count(extracted, "\n")
-					decls = append(decls, declInfo{
-						line:    startLine,
-						endLine: actualEndLine + 1,
-						symbols: []Symbol{{Name: name, Kind: kind, Line: startLine, Col: col}},
-					})
+					add(node, doc, kind, s.Name)
 				case *ast.ValueSpec:
-					if len(s.Names) == 0 {
-						continue
+					if grouped {
+						doc = s.Doc
 					}
-					name := s.Names[0].Name
 					kind := "variable"
 					if d.Tok == token.CONST {
 						kind = "constant"
 					}
-					startPos := s.Pos()
-					if d.Doc != nil {
-						startPos = d.Doc.Pos()
-					}
-					startLine := fset.Position(startPos).Line - 1
-					col := fset.Position(s.Names[0].NamePos).Column - 1
-					startOffset := fset.Position(startPos).Offset
-					endOffset := fset.Position(s.End()).Offset
-					extracted := content[startOffset:endOffset]
-					actualEndLine := startLine + strings.Count(extracted, "\n")
-					decls = append(decls, declInfo{
-						line:    startLine,
-						endLine: actualEndLine + 1,
-						symbols: []Symbol{{Name: name, Kind: kind, Line: startLine, Col: col}},
-					})
+					add(node, doc, kind, s.Names...)
 				}
 			}
 		}
 	}
-
-	if len(decls) == 0 {
-		return nil
-	}
-
-	chunks := buildChunks(lines, decls)
-	if chunks == nil {
-		return lineBasedChunk(content, 50, 0)
-	}
-	return chunks
+	return buildChunks(strings.Split(content, "\n"), decls)
 }

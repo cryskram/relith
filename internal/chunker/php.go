@@ -13,28 +13,11 @@ var (
 )
 
 func PHPChunker(content string) []Chunk {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 {
-		return nil
-	}
-	decls := findPHPDecls(lines)
-	chunks := jsDeclsToChunks(lines, toJSDeclsFromPhp(decls))
-	if chunks == nil {
-		return lineBasedChunk(content, 50, 0)
-	}
-	return chunks
+	return chunkDecls(content, findPHPDecls)
 }
 
-type phpDecl struct {
-	line    int
-	endLine int
-	name    string
-	kind    string
-	col     int
-}
-
-func findPHPDecls(lines []string) []phpDecl {
-	var decls []phpDecl
+func findPHPDecls(lines []string) []decl {
+	var decls []decl
 	i := 0
 	for i < len(lines) {
 		raw := lines[i]
@@ -74,29 +57,10 @@ func findPHPDecls(lines []string) []phpDecl {
 				col = 0
 			}
 
-			endLine := i
-			if strings.ContainsRune(raw, '{') {
-				endLine = findMatchingBrace(lines, i)
-			} else if strings.ContainsRune(raw, ';') {
-				endLine = i
-			} else {
-				for j := i + 1; j < len(lines); j++ {
-					if strings.ContainsRune(lines[j], '{') {
-						endLine = findMatchingBrace(lines, j)
-						break
-					}
-					if strings.TrimSpace(lines[j]) != "" && !phpComment.MatchString(strings.TrimSpace(lines[j])) {
-						break
-					}
-				}
-			}
-
-			decls = append(decls, phpDecl{
-				line:    i,
-				endLine: endLine,
-				name:    name,
-				kind:    kind,
-				col:     col,
+			endLine := declEnd(lines, i)
+			decls = append(decls, decl{
+				startLine: i, endLine: endLine, line: i,
+				col: col, name: name, kind: kind,
 			})
 			i = endLine + 1
 			continue
