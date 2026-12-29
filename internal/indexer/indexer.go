@@ -219,71 +219,106 @@ func (idx *Indexer) indexRepo(ctx context.Context, repoPath string, repo db.Repo
 	return result, nil
 }
 
-// IndexFile updates a single file after a filesystem event. A file that is no
-// longer indexable (emptied, too large, replaced by a symlink) is removed.
-func (idx *Indexer) IndexFile(ctx context.Context, repoID int64, relPath, fullPath string) error {
-	idx.logger.Debug("index file", "path", relPath, "repo_id", repoID)
+// IndexFiles updates the index after filesystem events for the given paths.
+// Paths that are gone, or no longer indexable (emptied, too large, replaced by
+// a symlink), are removed, directories with everything below them. A path that
+// fails does not keep the others from being updated.
+func (idx *Indexer) IndexFiles(ctx context.Context, repoID int64, repoPath string, relPaths []string) error {
+	var errs []error
+	var written []int64
+	moved := false // files appeared or disappeared
+	for _, relPath := range relPaths {
+		docID, change, err := idx.syncFile(ctx, repoID, relPath, filepath.Join(repoPath, relPath))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("index %s: %w", relPath, err))
+			continue
+		}
+		moved = moved || change == fileCreated || change == fileRemoved
+		if change == fileCreated || change == fileUpdated {
+			written = append(written, docID)
+		}
+	}
+	if moved || len(written) > 0 {
+		if err := idx.updateGraph(ctx, repoID, repoPath, written, moved); err != nil {
+			errs = append(errs, fmt.Errorf("update graph: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+type fileChange int
+
+const (
+	fileUnchanged fileChange = iota
+	fileCreated
+	fileUpdated
+	fileRemoved
+)
+
+func (idx *Indexer) syncFile(ctx context.Context, repoID int64, relPath, fullPath string) (docID int64, change fileChange, err error) {
+	remove := func() (int64, fileChange, error) {
+		removed, err := idx.deletePath(ctx, repoID, relPath)
+		if err != nil || removed == 0 {
+			return 0, fileUnchanged, err
+		}
+		return 0, fileRemoved, nil
+	}
 
 	info, err := os.Lstat(fullPath)
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", fullPath, err)
-	}
-	if !indexable(relPath, info, idx.cfg.MaxFileSize) {
-		return idx.DeletePath(ctx, repoID, relPath)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return remove()
+	case err != nil:
+		return 0, fileUnchanged, err
+	case info.IsDir():
+		return 0, fileUnchanged, nil
+	case !indexable(relPath, info, idx.cfg.MaxFileSize):
+		return remove()
 	}
 
 	existing, err := idx.queries().GetDocumentByPath(ctx, db.GetDocumentByPathParams{RepoID: repoID, Path: relPath})
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("get existing doc: %w", err)
+		return 0, fileUnchanged, fmt.Errorf("get document: %w", err)
 	}
 	// An event means the contents must be checked even if size and mtime match:
 	// coarse filesystem timestamps can preserve both across edits.
 	file, err := idx.prepareFile(newFileInfo(relPath, fullPath, info), existing, false)
 	if err != nil {
-		return err
+		return 0, fileUnchanged, err
 	}
 	if file.action == actionRemove {
-		return idx.DeletePath(ctx, repoID, relPath)
+		return remove()
 	}
 
 	tx, err := idx.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return 0, fileUnchanged, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	docID, created, err := writeFile(ctx, tx, repoID, file)
 	if err != nil {
-		return err
+		return 0, fileUnchanged, err
 	}
 	if file.action == actionWrite {
+		change = fileUpdated
 		params := db.UpdateRepoFileCountParams{ID: repoID}
 		if created {
+			change = fileCreated
 			params.Delta = 1
 		}
 		if err := idx.queries().WithTx(tx).UpdateRepoFileCount(ctx, params); err != nil {
-			return fmt.Errorf("update repo file count: %w", err)
+			return 0, fileUnchanged, fmt.Errorf("update repo file count: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit: %w", err)
-	}
-	if file.action != actionWrite {
-		return nil
-	}
-
-	repoPath := strings.TrimSuffix(strings.TrimSuffix(fullPath, relPath), string(filepath.Separator))
-	if err := idx.updateGraphForFile(ctx, repoID, repoPath, relPath, docID); err != nil {
-		idx.logger.Warn("graph update failed", "err", err, "path", relPath)
-	}
-	return nil
+	return docID, change, tx.Commit()
 }
 
-// DeletePath removes a file, or every file below a directory, from the index.
-func (idx *Indexer) DeletePath(ctx context.Context, repoID int64, relPath string) error {
+// deletePath removes a file, or every file below a directory, from the index.
+func (idx *Indexer) deletePath(ctx context.Context, repoID int64, relPath string) (removed int, err error) {
 	tx, err := idx.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
+		return 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -294,18 +329,18 @@ func (idx *Indexer) DeletePath(ctx context.Context, repoID int64, relPath string
 		Prefix: relPath + string(filepath.Separator),
 	})
 	if err != nil {
-		return fmt.Errorf("find documents: %w", err)
+		return 0, fmt.Errorf("find documents: %w", err)
 	}
 	if len(docs) == 0 {
-		return nil
+		return 0, nil
 	}
 	if err := deleteDocuments(ctx, tx, repoID, docs); err != nil {
-		return err
+		return 0, err
 	}
 	if err := qtx.UpdateRepoFileCount(ctx, db.UpdateRepoFileCountParams{ID: repoID, Delta: -int64(len(docs))}); err != nil {
-		return fmt.Errorf("update repo file count: %w", err)
+		return 0, fmt.Errorf("update repo file count: %w", err)
 	}
-	return tx.Commit()
+	return len(docs), tx.Commit()
 }
 
 func fastHash(content []byte) string {

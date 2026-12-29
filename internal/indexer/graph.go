@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 
 	"github.com/cryskram/relith/internal/db"
 )
@@ -17,69 +18,104 @@ type GraphEdge struct {
 
 // BuildGraphForRepo replaces all graph edges of a repository.
 func (idx *Indexer) BuildGraphForRepo(ctx context.Context, repoID int64, repoPath string) error {
+	imports, err := idx.resolveImports(ctx, repoID, repoPath, nil)
+	if err != nil {
+		return err
+	}
+	return idx.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM graph_edges WHERE repo_id = ?`, repoID); err != nil {
+			return fmt.Errorf("clear graph edges: %w", err)
+		}
+		if err := insertImportEdges(ctx, tx, repoID, imports); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, referenceEdgesOfRepo, repoID); err != nil {
+			return fmt.Errorf("store reference edges: %w", err)
+		}
+		return nil
+	})
+}
+
+// maxGraphUpdates is the number of changed files above which rebuilding the
+// whole graph is cheaper than updating it file by file.
+const maxGraphUpdates = 50
+
+// updateGraph refreshes the edges of changed files. If files appeared or
+// disappeared, imports in any other file may now resolve differently.
+func (idx *Indexer) updateGraph(ctx context.Context, repoID int64, repoPath string, changed []int64, moved bool) error {
+	if len(changed) > maxGraphUpdates {
+		return idx.BuildGraphForRepo(ctx, repoID, repoPath)
+	}
+	only := changed
+	if moved {
+		only = nil
+	}
+	imports, err := idx.resolveImports(ctx, repoID, repoPath, only)
+	if err != nil {
+		return err
+	}
+	return idx.inTx(ctx, func(tx *sql.Tx) error {
+		if moved {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM graph_edges WHERE repo_id = ? AND kind = 'imports'`, repoID); err != nil {
+				return fmt.Errorf("clear import edges: %w", err)
+			}
+		}
+		for _, docID := range changed {
+			// Imports pointing at the file belong to other files and stay.
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM graph_edges WHERE source_doc_id = ?1 OR (target_doc_id = ?1 AND kind = 'references')`, docID); err != nil {
+				return fmt.Errorf("clear graph edges: %w", err)
+			}
+		}
+		if err := insertImportEdges(ctx, tx, repoID, imports); err != nil {
+			return err
+		}
+		for _, docID := range changed {
+			for _, query := range []string{referenceEdgesFromFile, referenceEdgesToFile} {
+				if _, err := tx.ExecContext(ctx, query, repoID, docID); err != nil {
+					return fmt.Errorf("store reference edges: %w", err)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// resolveImports returns the import edges of the documents in only, or of the
+// whole repository if only is nil.
+func (idx *Indexer) resolveImports(ctx context.Context, repoID int64, repoPath string, only []int64) ([]GraphEdge, error) {
 	docs, err := idx.queries().ListDocuments(ctx, repoID)
 	if err != nil {
-		return fmt.Errorf("list documents: %w", err)
+		return nil, fmt.Errorf("list documents: %w", err)
 	}
-	resolver := newImportResolver(repoPath, documentsByPath(docs))
-	var imports []GraphEdge
+	byPath := make(map[string]db.Document, len(docs))
+	for _, d := range docs {
+		byPath[d.Path] = d
+	}
+	resolver := newImportResolver(repoPath, byPath)
+	var edges []GraphEdge
 	for _, doc := range docs {
-		edges, err := resolver.importEdges(doc)
+		if only != nil && !slices.Contains(only, doc.ID) {
+			continue
+		}
+		found, err := resolver.importEdges(doc)
 		if err != nil {
 			idx.logger.Warn("extract imports", "err", err, "path", doc.Path)
 			continue
 		}
-		imports = append(imports, edges...)
+		edges = append(edges, found...)
 	}
-
-	tx, err := idx.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM graph_edges WHERE repo_id = ?`, repoID); err != nil {
-		return fmt.Errorf("clear graph edges: %w", err)
-	}
-	if err := insertImportEdges(ctx, tx, repoID, imports); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, referenceEdgesOfRepo, repoID); err != nil {
-		return fmt.Errorf("store reference edges: %w", err)
-	}
-	return tx.Commit()
+	return edges, nil
 }
 
-// updateGraphForFile refreshes the edges of one changed file. Imports pointing
-// at it belong to other files and stay as they are.
-func (idx *Indexer) updateGraphForFile(ctx context.Context, repoID int64, repoPath, relPath string, docID int64) error {
-	docs, err := idx.queries().ListDocuments(ctx, repoID)
-	if err != nil {
-		return fmt.Errorf("list documents: %w", err)
-	}
-	byPath := documentsByPath(docs)
-	imports, err := newImportResolver(repoPath, byPath).importEdges(byPath[relPath])
-	if err != nil {
-		return err
-	}
-
+func (idx *Indexer) inTx(ctx context.Context, do func(tx *sql.Tx) error) error {
 	tx, err := idx.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM graph_edges WHERE source_doc_id = ?1 OR (target_doc_id = ?1 AND kind = 'references')`, docID); err != nil {
-		return fmt.Errorf("clear graph edges: %w", err)
-	}
-	if err := insertImportEdges(ctx, tx, repoID, imports); err != nil {
+	if err := do(tx); err != nil {
 		return err
-	}
-	for _, query := range []string{referenceEdgesFromFile, referenceEdgesToFile} {
-		if _, err := tx.ExecContext(ctx, query, repoID, docID); err != nil {
-			return fmt.Errorf("store reference edges: %w", err)
-		}
 	}
 	return tx.Commit()
 }
@@ -134,12 +170,4 @@ func insertImportEdges(ctx context.Context, tx *sql.Tx, repoID int64, edges []Gr
 		return fmt.Errorf("store import edges: %w", err)
 	}
 	return nil
-}
-
-func documentsByPath(docs []db.Document) map[string]db.Document {
-	byPath := make(map[string]db.Document, len(docs))
-	for _, d := range docs {
-		byPath[d.Path] = d
-	}
-	return byPath
 }

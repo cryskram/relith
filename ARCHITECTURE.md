@@ -50,7 +50,7 @@ The schema is defined in [`sql/migrations`](sql/migrations) and the queries in [
 5. **Clean up.** Documents without a file on disk are deleted. If the walk finds nothing at all, indexing fails instead: the directory is probably not mounted.
 6. **Build the graph**, unless nothing changed.
 
-`IndexFile` does the same for a single file after a filesystem event, and always checks the hash.
+`IndexFiles` does the same for a batch of filesystem events, and always checks the hash. When files appear or disappear, imports are resolved again for the whole repository, since any of them may now lead somewhere else.
 
 ### Chunks and symbols
 

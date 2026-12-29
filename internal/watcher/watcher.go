@@ -149,29 +149,9 @@ func (w *Watcher) handleChanges(paths []string) {
 		}
 	}
 
-	for _, relPath := range paths {
-		fullPath := filepath.Join(w.repoPath, relPath)
-
-		info, err := os.Stat(fullPath)
-		if os.IsNotExist(err) {
-			w.logger.Debug("file removed", "path", relPath)
-			if err := w.indexer.DeletePath(ctx, w.repoID, relPath); err != nil {
-				w.logger.Error("delete failed", "err", err, "path", relPath)
-			}
-			continue
-		}
-		if err != nil {
-			w.logger.Error("stat failed", "err", err, "path", relPath)
-			continue
-		}
-		if info.IsDir() {
-			continue
-		}
-
-		w.logger.Debug("file changed", "path", relPath, "size", info.Size())
-		if err := w.indexer.IndexFile(ctx, w.repoID, relPath, fullPath); err != nil {
-			w.logger.Error("index failed", "err", err, "path", relPath)
-		}
+	w.logger.Debug("files changed", "count", len(paths))
+	if err := w.indexer.IndexFiles(ctx, w.repoID, w.repoPath, paths); err != nil {
+		w.logger.Error("index changes", "err", err)
 	}
 }
 
