@@ -10,22 +10,23 @@ WHERE id = ?;
 SELECT * FROM repositories
 WHERE path = ?;
 
--- name: GetRepoByName :one
-SELECT * FROM repositories
-WHERE name = ?;
-
 -- name: CreateRepo :one
 INSERT INTO repositories (path, name, remote_url)
 VALUES (?, ?, ?)
 RETURNING *;
 
--- name: UpdateRepoStatus :exec
+-- name: SetRepoStatus :exec
 UPDATE repositories
-SET status = ?,
-    last_indexed_at = ?,
-    file_count = ?,
-    updated_at = CURRENT_TIMESTAMP
+SET status = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ?;
+
+-- name: MarkRepoIndexed :exec
+UPDATE repositories
+SET status = 'ready',
+    last_indexed_at = CURRENT_TIMESTAMP,
+    file_count = (SELECT COUNT(*) FROM documents d WHERE d.repo_id = repositories.id),
+    updated_at = CURRENT_TIMESTAMP
+WHERE repositories.id = ?;
 
 -- name: UpdateRepoFileCount :exec
 UPDATE repositories
@@ -34,16 +35,20 @@ SET file_count = MAX(file_count + sqlc.arg(delta), 0),
     updated_at = CURRENT_TIMESTAMP
 WHERE id = sqlc.arg(id);
 
--- name: DeleteRepo :exec
-DELETE FROM repositories
-WHERE id = ?;
-
 -- name: GetStats :one
 SELECT
   (SELECT COUNT(*) FROM repositories) AS repo_count,
   (SELECT COUNT(*) FROM documents) AS doc_count,
   (SELECT COUNT(*) FROM chunks) AS chunk_count,
-  (SELECT COALESCE(SUM(size), 0) FROM documents) AS total_raw_bytes,
-  (SELECT COALESCE(SUM(LENGTH(content)), 0) FROM chunks) AS total_chunk_bytes,
+  (SELECT CAST(COALESCE(SUM(size), 0) AS INTEGER) FROM documents) AS total_raw_bytes,
+  (SELECT CAST(COALESCE(SUM(LENGTH(content)), 0) AS INTEGER) FROM chunks) AS total_chunk_bytes,
   (SELECT COUNT(*) FROM symbols) AS symbol_count,
   (SELECT COUNT(*) FROM refs) AS ref_count;
+
+-- name: UpdateRepoStatus :exec
+UPDATE repositories
+SET status = ?,
+    last_indexed_at = ?,
+    file_count = ?,
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = ?;

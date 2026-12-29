@@ -1405,7 +1405,11 @@ func (s *Server) handleGetFileTree(ctx context.Context, params map[string]any) C
 	if repoName == "" {
 		return s.errorContent("repo_name is required")
 	}
-	prefix := strParam(params, "path")
+	dir := strings.Trim(filepath.ToSlash(filepath.Clean(strParam(params, "path"))), "/")
+	prefix := ""
+	if dir != "." && dir != "" {
+		prefix = dir + "/"
+	}
 
 	repo, err := s.findRepo(ctx, repoName)
 	if err != nil {
@@ -1413,15 +1417,14 @@ func (s *Server) handleGetFileTree(ctx context.Context, params map[string]any) C
 	}
 
 	paths, err := s.queries.ListDocPathsByPrefix(ctx, db.ListDocPathsByPrefixParams{
-		RepoID:  repo.ID,
-		Column2: sql.NullString{String: prefix, Valid: true},
+		RepoID: repo.ID,
+		Prefix: filepath.FromSlash(prefix),
 	})
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("list paths failed: %v", err))
 	}
-
 	if len(paths) == 0 {
-		return s.textContent(fmt.Sprintf("No files found in %s/%s", repoName, prefix))
+		return s.textContent(fmt.Sprintf("No directory %s/%s in the index.", repo.Name, prefix))
 	}
 
 	type entry struct {
@@ -1429,27 +1432,9 @@ func (s *Server) handleGetFileTree(ctx context.Context, params map[string]any) C
 		isDir bool
 	}
 	seen := map[string]entry{}
-	prefixLen := len(prefix)
-	if prefixLen > 0 && !strings.HasSuffix(prefix, "/") {
-		prefixLen++
-	}
-
 	for _, p := range paths {
-		rel := p[prefixLen:]
-		if rel == "" {
-			continue
-		}
-		idx := strings.IndexByte(rel, '/')
-		if idx >= 0 {
-			name := rel[:idx]
-			if _, ok := seen[name]; !ok {
-				seen[name] = entry{name: name, isDir: true}
-			}
-		} else {
-			if _, ok := seen[rel]; !ok {
-				seen[rel] = entry{name: rel, isDir: false}
-			}
-		}
+		name, _, isDir := strings.Cut(filepath.ToSlash(p)[len(prefix):], "/")
+		seen[name] = entry{name: name, isDir: isDir}
 	}
 
 	var dirs, files []entry
@@ -1464,7 +1449,7 @@ func (s *Server) handleGetFileTree(ctx context.Context, params map[string]any) C
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "File Tree: %s/%s\n", repoName, prefix)
+	fmt.Fprintf(&sb, "File Tree: %s/%s\n", repo.Name, prefix)
 	fmt.Fprintf(&sb, "  %d directories, %d files\n\n", len(dirs), len(files))
 	for _, d := range dirs {
 		fmt.Fprintf(&sb, "  [DIR]  %s/\n", d.name)

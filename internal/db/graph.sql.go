@@ -9,6 +9,66 @@ import (
 	"context"
 )
 
+const getDocumentNeighbors = `-- name: GetDocumentNeighbors :many
+SELECT
+  ge.source_doc_id AS source_id,
+  src.path AS source_path,
+  ge.target_doc_id AS target_id,
+  dst.path AS target_path,
+  ge.kind,
+  ge.weight
+FROM graph_edges ge
+JOIN documents src ON src.id = ge.source_doc_id
+JOIN documents dst ON dst.id = ge.target_doc_id
+WHERE ge.source_doc_id = ?1 OR ge.target_doc_id = ?1
+ORDER BY ge.weight DESC, src.path, dst.path
+LIMIT ?2
+`
+
+type GetDocumentNeighborsParams struct {
+	DocID      int64 `json:"doc_id"`
+	MaxResults int64 `json:"max_results"`
+}
+
+type GetDocumentNeighborsRow struct {
+	SourceID   int64  `json:"source_id"`
+	SourcePath string `json:"source_path"`
+	TargetID   int64  `json:"target_id"`
+	TargetPath string `json:"target_path"`
+	Kind       string `json:"kind"`
+	Weight     int64  `json:"weight"`
+}
+
+func (q *Queries) GetDocumentNeighbors(ctx context.Context, arg GetDocumentNeighborsParams) ([]GetDocumentNeighborsRow, error) {
+	rows, err := q.db.QueryContext(ctx, getDocumentNeighbors, arg.DocID, arg.MaxResults)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetDocumentNeighborsRow{}
+	for rows.Next() {
+		var i GetDocumentNeighborsRow
+		if err := rows.Scan(
+			&i.SourceID,
+			&i.SourcePath,
+			&i.TargetID,
+			&i.TargetPath,
+			&i.Kind,
+			&i.Weight,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getGraphEdges = `-- name: GetGraphEdges :many
 WITH symbol_freq AS (
     SELECT s.name
@@ -134,28 +194,38 @@ func (q *Queries) GetGraphEdgesFromTable(ctx context.Context, repoID int64) ([]G
 	return items, nil
 }
 
-const getGraphNodes = `-- name: GetGraphNodes :many
-SELECT id, path, repo_id FROM documents
-WHERE repo_id = ?
-ORDER BY id
+const getHubFiles = `-- name: GetHubFiles :many
+SELECT d.path, r.name AS repo_name, COUNT(*) AS edge_count
+FROM documents d
+JOIN repositories r ON r.id = d.repo_id
+JOIN graph_edges ge ON ge.source_doc_id = d.id OR ge.target_doc_id = d.id
+WHERE CAST(?1 AS INTEGER) = 0 OR d.repo_id = ?1
+GROUP BY d.id
+ORDER BY edge_count DESC, r.name, d.path
+LIMIT ?2
 `
 
-type GetGraphNodesRow struct {
-	ID     int64  `json:"id"`
-	Path   string `json:"path"`
-	RepoID int64  `json:"repo_id"`
+type GetHubFilesParams struct {
+	RepoID     int64 `json:"repo_id"`
+	MaxResults int64 `json:"max_results"`
 }
 
-func (q *Queries) GetGraphNodes(ctx context.Context, repoID int64) ([]GetGraphNodesRow, error) {
-	rows, err := q.db.QueryContext(ctx, getGraphNodes, repoID)
+type GetHubFilesRow struct {
+	Path      string `json:"path"`
+	RepoName  string `json:"repo_name"`
+	EdgeCount int64  `json:"edge_count"`
+}
+
+func (q *Queries) GetHubFiles(ctx context.Context, arg GetHubFilesParams) ([]GetHubFilesRow, error) {
+	rows, err := q.db.QueryContext(ctx, getHubFiles, arg.RepoID, arg.MaxResults)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []GetGraphNodesRow{}
+	items := []GetHubFilesRow{}
 	for rows.Next() {
-		var i GetGraphNodesRow
-		if err := rows.Scan(&i.ID, &i.Path, &i.RepoID); err != nil {
+		var i GetHubFilesRow
+		if err := rows.Scan(&i.Path, &i.RepoName, &i.EdgeCount); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

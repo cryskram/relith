@@ -10,8 +10,7 @@ import (
 )
 
 type Querier interface {
-	CountDocChunks(ctx context.Context, docID int64) (int64, error)
-	CountRepoDocuments(ctx context.Context, repoID int64) (int64, error)
+	CountRepoChunks(ctx context.Context, repoID int64) (int64, error)
 	CreateChunk(ctx context.Context, arg CreateChunkParams) (Chunk, error)
 	CreateDocument(ctx context.Context, arg CreateDocumentParams) (Document, error)
 	CreateRef(ctx context.Context, arg CreateRefParams) (Ref, error)
@@ -19,32 +18,33 @@ type Querier interface {
 	CreateSymbol(ctx context.Context, arg CreateSymbolParams) (Symbol, error)
 	DeleteChunksByDoc(ctx context.Context, docID int64) error
 	DeleteDocument(ctx context.Context, id int64) error
-	DeleteDocumentsByRepo(ctx context.Context, repoID int64) error
 	DeleteRefsByDoc(ctx context.Context, docID int64) error
-	DeleteRepo(ctx context.Context, id int64) error
 	DeleteSymbolsByDoc(ctx context.Context, docID int64) error
-	DocumentExists(ctx context.Context, arg DocumentExistsParams) (int64, error)
+	FindRefs(ctx context.Context, arg FindRefsParams) ([]FindRefsRow, error)
 	FindRefsByName(ctx context.Context, dollar_1 sql.NullString) ([]FindRefsByNameRow, error)
 	FindRefsByNameAndRepo(ctx context.Context, arg FindRefsByNameAndRepoParams) ([]FindRefsByNameAndRepoRow, error)
+	FindSymbols(ctx context.Context, arg FindSymbolsParams) ([]FindSymbolsRow, error)
 	FindSymbolsByName(ctx context.Context, dollar_1 sql.NullString) ([]FindSymbolsByNameRow, error)
 	FindSymbolsByNameAndKind(ctx context.Context, arg FindSymbolsByNameAndKindParams) ([]FindSymbolsByNameAndKindRow, error)
 	FindSymbolsByRepo(ctx context.Context, arg FindSymbolsByRepoParams) ([]FindSymbolsByRepoRow, error)
 	FindSymbolsByRepoAndKind(ctx context.Context, arg FindSymbolsByRepoAndKindParams) ([]FindSymbolsByRepoAndKindRow, error)
-	GetChunk(ctx context.Context, id int64) (Chunk, error)
 	GetChunkCountsByRepo(ctx context.Context, repoID int64) ([]GetChunkCountsByRepoRow, error)
 	GetDocument(ctx context.Context, id int64) (Document, error)
 	GetDocumentByPath(ctx context.Context, arg GetDocumentByPathParams) (Document, error)
+	GetDocumentNeighbors(ctx context.Context, arg GetDocumentNeighborsParams) ([]GetDocumentNeighborsRow, error)
 	GetGraphEdges(ctx context.Context, arg GetGraphEdgesParams) ([]GetGraphEdgesRow, error)
 	GetGraphEdgesFromTable(ctx context.Context, repoID int64) ([]GetGraphEdgesFromTableRow, error)
-	GetGraphNodes(ctx context.Context, repoID int64) ([]GetGraphNodesRow, error)
+	GetHubFiles(ctx context.Context, arg GetHubFilesParams) ([]GetHubFilesRow, error)
 	GetRepo(ctx context.Context, id int64) (Repository, error)
-	GetRepoByName(ctx context.Context, name string) (Repository, error)
 	GetRepoByPath(ctx context.Context, path string) (Repository, error)
 	GetStats(ctx context.Context) (GetStatsRow, error)
 	ListChunks(ctx context.Context, docID int64) ([]Chunk, error)
 	ListDocPathsByPrefix(ctx context.Context, arg ListDocPathsByPrefixParams) ([]string, error)
 	ListDocuments(ctx context.Context, repoID int64) ([]Document, error)
+	ListDocumentsUnder(ctx context.Context, arg ListDocumentsUnderParams) ([]int64, error)
 	ListRepos(ctx context.Context) ([]Repository, error)
+	MarkRepoIndexed(ctx context.Context, id int64) error
+	SetRepoStatus(ctx context.Context, arg SetRepoStatusParams) error
 	UpdateDocument(ctx context.Context, arg UpdateDocumentParams) error
 	UpdateRepoFileCount(ctx context.Context, arg UpdateRepoFileCountParams) error
 	UpdateRepoStatus(ctx context.Context, arg UpdateRepoStatusParams) error

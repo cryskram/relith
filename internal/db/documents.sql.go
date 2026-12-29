@@ -11,18 +11,6 @@ import (
 	"time"
 )
 
-const countRepoDocuments = `-- name: CountRepoDocuments :one
-SELECT COUNT(*) FROM documents
-WHERE repo_id = ?
-`
-
-func (q *Queries) CountRepoDocuments(ctx context.Context, repoID int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countRepoDocuments, repoID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createDocument = `-- name: CreateDocument :one
 INSERT INTO documents (repo_id, path, size, hash, mod_time, mime_type, language)
 VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -73,33 +61,6 @@ WHERE id = ?
 func (q *Queries) DeleteDocument(ctx context.Context, id int64) error {
 	_, err := q.db.ExecContext(ctx, deleteDocument, id)
 	return err
-}
-
-const deleteDocumentsByRepo = `-- name: DeleteDocumentsByRepo :exec
-DELETE FROM documents
-WHERE repo_id = ?
-`
-
-func (q *Queries) DeleteDocumentsByRepo(ctx context.Context, repoID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteDocumentsByRepo, repoID)
-	return err
-}
-
-const documentExists = `-- name: DocumentExists :one
-SELECT COUNT(*) FROM documents
-WHERE repo_id = ? AND path = ?
-`
-
-type DocumentExistsParams struct {
-	RepoID int64  `json:"repo_id"`
-	Path   string `json:"path"`
-}
-
-func (q *Queries) DocumentExists(ctx context.Context, arg DocumentExistsParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, documentExists, arg.RepoID, arg.Path)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
 }
 
 const getDocument = `-- name: GetDocument :one
@@ -155,17 +116,17 @@ func (q *Queries) GetDocumentByPath(ctx context.Context, arg GetDocumentByPathPa
 
 const listDocPathsByPrefix = `-- name: ListDocPathsByPrefix :many
 SELECT path FROM documents
-WHERE repo_id = ? AND path LIKE ? || '%'
+WHERE repo_id = ? AND SUBSTR(path, 1, LENGTH(CAST(?2 AS TEXT))) = ?2
 ORDER BY path
 `
 
 type ListDocPathsByPrefixParams struct {
-	RepoID  int64          `json:"repo_id"`
-	Column2 sql.NullString `json:"column_2"`
+	RepoID int64  `json:"repo_id"`
+	Prefix string `json:"prefix"`
 }
 
 func (q *Queries) ListDocPathsByPrefix(ctx context.Context, arg ListDocPathsByPrefixParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listDocPathsByPrefix, arg.RepoID, arg.Column2)
+	rows, err := q.db.QueryContext(ctx, listDocPathsByPrefix, arg.RepoID, arg.Prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +178,41 @@ func (q *Queries) ListDocuments(ctx context.Context, repoID int64) ([]Document, 
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDocumentsUnder = `-- name: ListDocumentsUnder :many
+SELECT id FROM documents
+WHERE repo_id = ?
+  AND (path = ?2 OR SUBSTR(path, 1, LENGTH(CAST(?3 AS TEXT))) = ?3)
+`
+
+type ListDocumentsUnderParams struct {
+	RepoID int64  `json:"repo_id"`
+	Path   string `json:"path"`
+	Prefix string `json:"prefix"`
+}
+
+func (q *Queries) ListDocumentsUnder(ctx context.Context, arg ListDocumentsUnderParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listDocumentsUnder, arg.RepoID, arg.Path, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

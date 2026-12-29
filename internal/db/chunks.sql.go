@@ -9,13 +9,13 @@ import (
 	"context"
 )
 
-const countDocChunks = `-- name: CountDocChunks :one
+const countRepoChunks = `-- name: CountRepoChunks :one
 SELECT COUNT(*) FROM chunks
-WHERE doc_id = ?
+WHERE doc_id IN (SELECT id FROM documents WHERE repo_id = ?)
 `
 
-func (q *Queries) CountDocChunks(ctx context.Context, docID int64) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countDocChunks, docID)
+func (q *Queries) CountRepoChunks(ctx context.Context, repoID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRepoChunks, repoID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -24,7 +24,7 @@ func (q *Queries) CountDocChunks(ctx context.Context, docID int64) (int64, error
 const createChunk = `-- name: CreateChunk :one
 INSERT INTO chunks (doc_id, chunk_index, content)
 VALUES (?, ?, ?)
-RETURNING id, doc_id, chunk_index, content
+RETURNING id, doc_id, chunk_index, content, start_line
 `
 
 type CreateChunkParams struct {
@@ -41,6 +41,7 @@ func (q *Queries) CreateChunk(ctx context.Context, arg CreateChunkParams) (Chunk
 		&i.DocID,
 		&i.ChunkIndex,
 		&i.Content,
+		&i.StartLine,
 	)
 	return i, err
 }
@@ -53,23 +54,6 @@ WHERE doc_id = ?
 func (q *Queries) DeleteChunksByDoc(ctx context.Context, docID int64) error {
 	_, err := q.db.ExecContext(ctx, deleteChunksByDoc, docID)
 	return err
-}
-
-const getChunk = `-- name: GetChunk :one
-SELECT id, doc_id, chunk_index, content FROM chunks
-WHERE id = ?
-`
-
-func (q *Queries) GetChunk(ctx context.Context, id int64) (Chunk, error) {
-	row := q.db.QueryRowContext(ctx, getChunk, id)
-	var i Chunk
-	err := row.Scan(
-		&i.ID,
-		&i.DocID,
-		&i.ChunkIndex,
-		&i.Content,
-	)
-	return i, err
 }
 
 const getChunkCountsByRepo = `-- name: GetChunkCountsByRepo :many
@@ -109,7 +93,7 @@ func (q *Queries) GetChunkCountsByRepo(ctx context.Context, repoID int64) ([]Get
 }
 
 const listChunks = `-- name: ListChunks :many
-SELECT id, doc_id, chunk_index, content FROM chunks
+SELECT id, doc_id, chunk_index, content, start_line FROM chunks
 WHERE doc_id = ?
 ORDER BY chunk_index
 `
@@ -128,6 +112,7 @@ func (q *Queries) ListChunks(ctx context.Context, docID int64) ([]Chunk, error) 
 			&i.DocID,
 			&i.ChunkIndex,
 			&i.Content,
+			&i.StartLine,
 		); err != nil {
 			return nil, err
 		}

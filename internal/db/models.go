@@ -14,11 +14,32 @@ type Chunk struct {
 	DocID      int64  `json:"doc_id"`
 	ChunkIndex int64  `json:"chunk_index"`
 	Content    string `json:"content"`
+	StartLine  int64  `json:"start_line"`
 }
 
 type ChunksFt struct {
 	Content string `json:"content"`
 	DocID   string `json:"doc_id"`
+}
+
+type ContextEntriesFt struct {
+	Title   string `json:"title"`
+	Content string `json:"content"`
+	Path    string `json:"path"`
+}
+
+type ContextEntry struct {
+	ID        int64     `json:"id"`
+	RepoID    int64     `json:"repo_id"`
+	Kind      string    `json:"kind"`
+	Title     string    `json:"title"`
+	Content   string    `json:"content"`
+	Path      string    `json:"path"`
+	Source    string    `json:"source"`
+	Author    string    `json:"author"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Document struct {

@@ -18,7 +18,9 @@ func Open(path string) (*sql.DB, error) {
 		}
 	}
 
-	database, err := sql.Open("sqlite", path)
+	// Relith processes share this file. Taking the write lock when a transaction
+	// begins lets busy_timeout cover it; upgrading a read later would fail at once.
+	database, err := sql.Open("sqlite", path+"?_txlock=immediate&_pragma=busy_timeout(30000)")
 	if err != nil {
 		return nil, fmt.Errorf("sql open: %w", err)
 	}
@@ -36,7 +38,6 @@ func Open(path string) (*sql.DB, error) {
 	}
 
 	pragmas := []string{
-		"PRAGMA busy_timeout=5000",
 		"PRAGMA foreign_keys=ON",
 		"PRAGMA synchronous=NORMAL",
 		"PRAGMA cache_size=-64000",

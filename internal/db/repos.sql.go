@@ -39,16 +39,6 @@ func (q *Queries) CreateRepo(ctx context.Context, arg CreateRepoParams) (Reposit
 	return i, err
 }
 
-const deleteRepo = `-- name: DeleteRepo :exec
-DELETE FROM repositories
-WHERE id = ?
-`
-
-func (q *Queries) DeleteRepo(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, deleteRepo, id)
-	return err
-}
-
 const getRepo = `-- name: GetRepo :one
 SELECT id, path, name, remote_url, status, last_indexed_at, file_count, created_at, updated_at FROM repositories
 WHERE id = ?
@@ -56,28 +46,6 @@ WHERE id = ?
 
 func (q *Queries) GetRepo(ctx context.Context, id int64) (Repository, error) {
 	row := q.db.QueryRowContext(ctx, getRepo, id)
-	var i Repository
-	err := row.Scan(
-		&i.ID,
-		&i.Path,
-		&i.Name,
-		&i.RemoteUrl,
-		&i.Status,
-		&i.LastIndexedAt,
-		&i.FileCount,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getRepoByName = `-- name: GetRepoByName :one
-SELECT id, path, name, remote_url, status, last_indexed_at, file_count, created_at, updated_at FROM repositories
-WHERE name = ?
-`
-
-func (q *Queries) GetRepoByName(ctx context.Context, name string) (Repository, error) {
-	row := q.db.QueryRowContext(ctx, getRepoByName, name)
 	var i Repository
 	err := row.Scan(
 		&i.ID,
@@ -120,20 +88,20 @@ SELECT
   (SELECT COUNT(*) FROM repositories) AS repo_count,
   (SELECT COUNT(*) FROM documents) AS doc_count,
   (SELECT COUNT(*) FROM chunks) AS chunk_count,
-  (SELECT COALESCE(SUM(size), 0) FROM documents) AS total_raw_bytes,
-  (SELECT COALESCE(SUM(LENGTH(content)), 0) FROM chunks) AS total_chunk_bytes,
+  (SELECT CAST(COALESCE(SUM(size), 0) AS INTEGER) FROM documents) AS total_raw_bytes,
+  (SELECT CAST(COALESCE(SUM(LENGTH(content)), 0) AS INTEGER) FROM chunks) AS total_chunk_bytes,
   (SELECT COUNT(*) FROM symbols) AS symbol_count,
   (SELECT COUNT(*) FROM refs) AS ref_count
 `
 
 type GetStatsRow struct {
-	RepoCount       int64       `json:"repo_count"`
-	DocCount        int64       `json:"doc_count"`
-	ChunkCount      int64       `json:"chunk_count"`
-	TotalRawBytes   interface{} `json:"total_raw_bytes"`
-	TotalChunkBytes interface{} `json:"total_chunk_bytes"`
-	SymbolCount     int64       `json:"symbol_count"`
-	RefCount        int64       `json:"ref_count"`
+	RepoCount       int64 `json:"repo_count"`
+	DocCount        int64 `json:"doc_count"`
+	ChunkCount      int64 `json:"chunk_count"`
+	TotalRawBytes   int64 `json:"total_raw_bytes"`
+	TotalChunkBytes int64 `json:"total_chunk_bytes"`
+	SymbolCount     int64 `json:"symbol_count"`
+	RefCount        int64 `json:"ref_count"`
 }
 
 func (q *Queries) GetStats(ctx context.Context) (GetStatsRow, error) {
@@ -187,6 +155,36 @@ func (q *Queries) ListRepos(ctx context.Context) ([]Repository, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const markRepoIndexed = `-- name: MarkRepoIndexed :exec
+UPDATE repositories
+SET status = 'ready',
+    last_indexed_at = CURRENT_TIMESTAMP,
+    file_count = (SELECT COUNT(*) FROM documents d WHERE d.repo_id = repositories.id),
+    updated_at = CURRENT_TIMESTAMP
+WHERE repositories.id = ?
+`
+
+func (q *Queries) MarkRepoIndexed(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, markRepoIndexed, id)
+	return err
+}
+
+const setRepoStatus = `-- name: SetRepoStatus :exec
+UPDATE repositories
+SET status = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ?
+`
+
+type SetRepoStatusParams struct {
+	Status string `json:"status"`
+	ID     int64  `json:"id"`
+}
+
+func (q *Queries) SetRepoStatus(ctx context.Context, arg SetRepoStatusParams) error {
+	_, err := q.db.ExecContext(ctx, setRepoStatus, arg.Status, arg.ID)
+	return err
 }
 
 const updateRepoFileCount = `-- name: UpdateRepoFileCount :exec

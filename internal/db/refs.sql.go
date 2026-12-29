@@ -54,6 +54,68 @@ func (q *Queries) DeleteRefsByDoc(ctx context.Context, docID int64) error {
 	return err
 }
 
+const findRefs = `-- name: FindRefs :many
+SELECT refs.id, refs.doc_id, refs.name, refs.line, refs.col, refs.context, d.path, d.repo_id, r.name AS repo_name
+FROM refs
+JOIN documents d ON d.id = refs.doc_id
+JOIN repositories r ON r.id = d.repo_id
+WHERE SUBSTR(refs.name, 1, LENGTH(CAST(?1 AS TEXT))) = ?1 COLLATE NOCASE
+  AND (CAST(?2 AS TEXT) = '' OR r.name = ?2)
+ORDER BY LENGTH(refs.name), refs.name, r.name, d.path, refs.line
+LIMIT ?3
+`
+
+type FindRefsParams struct {
+	Prefix     string `json:"prefix"`
+	RepoName   string `json:"repo_name"`
+	MaxResults int64  `json:"max_results"`
+}
+
+type FindRefsRow struct {
+	ID       int64  `json:"id"`
+	DocID    int64  `json:"doc_id"`
+	Name     string `json:"name"`
+	Line     int64  `json:"line"`
+	Col      int64  `json:"col"`
+	Context  string `json:"context"`
+	Path     string `json:"path"`
+	RepoID   int64  `json:"repo_id"`
+	RepoName string `json:"repo_name"`
+}
+
+func (q *Queries) FindRefs(ctx context.Context, arg FindRefsParams) ([]FindRefsRow, error) {
+	rows, err := q.db.QueryContext(ctx, findRefs, arg.Prefix, arg.RepoName, arg.MaxResults)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindRefsRow{}
+	for rows.Next() {
+		var i FindRefsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DocID,
+			&i.Name,
+			&i.Line,
+			&i.Col,
+			&i.Context,
+			&i.Path,
+			&i.RepoID,
+			&i.RepoName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findRefsByName = `-- name: FindRefsByName :many
 SELECT r.id, r.doc_id, r.name, r.line, r.col, r.context, d.path, d.repo_id, r2.name AS repo_name
 FROM refs r

@@ -54,6 +54,77 @@ func (q *Queries) DeleteSymbolsByDoc(ctx context.Context, docID int64) error {
 	return err
 }
 
+const findSymbols = `-- name: FindSymbols :many
+SELECT s.id, s.doc_id, s.name, s.kind, s.line, s.col, d.path, d.repo_id, r.name AS repo_name, r.path AS repo_path
+FROM symbols s
+JOIN documents d ON d.id = s.doc_id
+JOIN repositories r ON r.id = d.repo_id
+WHERE SUBSTR(s.name, 1, LENGTH(CAST(?1 AS TEXT))) = ?1 COLLATE NOCASE
+  AND (CAST(?2 AS TEXT) = '' OR r.name = ?2)
+  AND (CAST(?3 AS TEXT) = '' OR s.kind = ?3)
+ORDER BY LENGTH(s.name), s.name, r.name, d.path, s.line
+LIMIT ?4
+`
+
+type FindSymbolsParams struct {
+	Prefix     string `json:"prefix"`
+	RepoName   string `json:"repo_name"`
+	Kind       string `json:"kind"`
+	MaxResults int64  `json:"max_results"`
+}
+
+type FindSymbolsRow struct {
+	ID       int64  `json:"id"`
+	DocID    int64  `json:"doc_id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Line     int64  `json:"line"`
+	Col      int64  `json:"col"`
+	Path     string `json:"path"`
+	RepoID   int64  `json:"repo_id"`
+	RepoName string `json:"repo_name"`
+	RepoPath string `json:"repo_path"`
+}
+
+func (q *Queries) FindSymbols(ctx context.Context, arg FindSymbolsParams) ([]FindSymbolsRow, error) {
+	rows, err := q.db.QueryContext(ctx, findSymbols,
+		arg.Prefix,
+		arg.RepoName,
+		arg.Kind,
+		arg.MaxResults,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindSymbolsRow{}
+	for rows.Next() {
+		var i FindSymbolsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DocID,
+			&i.Name,
+			&i.Kind,
+			&i.Line,
+			&i.Col,
+			&i.Path,
+			&i.RepoID,
+			&i.RepoName,
+			&i.RepoPath,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findSymbolsByName = `-- name: FindSymbolsByName :many
 SELECT s.id, s.doc_id, s.name, s.kind, s.line, s.col, d.path, d.repo_id, r.name AS repo_name
 FROM symbols s

@@ -26,23 +26,16 @@ SET size = ?,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = ?;
 
+-- name: ListDocPathsByPrefix :many
+SELECT path FROM documents
+WHERE repo_id = ? AND SUBSTR(path, 1, LENGTH(CAST(sqlc.arg(prefix) AS TEXT))) = sqlc.arg(prefix)
+ORDER BY path;
+
+-- name: ListDocumentsUnder :many
+SELECT id FROM documents
+WHERE repo_id = ?
+  AND (path = sqlc.arg(path) OR SUBSTR(path, 1, LENGTH(CAST(sqlc.arg(prefix) AS TEXT))) = sqlc.arg(prefix));
+
 -- name: DeleteDocument :exec
 DELETE FROM documents
 WHERE id = ?;
-
--- name: DeleteDocumentsByRepo :exec
-DELETE FROM documents
-WHERE repo_id = ?;
-
--- name: CountRepoDocuments :one
-SELECT COUNT(*) FROM documents
-WHERE repo_id = ?;
-
--- name: DocumentExists :one
-SELECT COUNT(*) FROM documents
-WHERE repo_id = ? AND path = ?;
-
--- name: ListDocPathsByPrefix :many
-SELECT path FROM documents
-WHERE repo_id = ? AND path LIKE ? || '%'
-ORDER BY path;

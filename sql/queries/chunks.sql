@@ -3,10 +3,6 @@ SELECT * FROM chunks
 WHERE doc_id = ?
 ORDER BY chunk_index;
 
--- name: GetChunk :one
-SELECT * FROM chunks
-WHERE id = ?;
-
 -- name: CreateChunk :one
 INSERT INTO chunks (doc_id, chunk_index, content)
 VALUES (?, ?, ?)
@@ -16,9 +12,9 @@ RETURNING *;
 DELETE FROM chunks
 WHERE doc_id = ?;
 
--- name: CountDocChunks :one
+-- name: CountRepoChunks :one
 SELECT COUNT(*) FROM chunks
-WHERE doc_id = ?;
+WHERE doc_id IN (SELECT id FROM documents WHERE repo_id = ?);
 
 -- name: GetChunkCountsByRepo :many
 SELECT d.id AS doc_id, COUNT(c.id) AS chunk_count
