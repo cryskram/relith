@@ -111,3 +111,7 @@ config.local.yml
 # =========================================================
 
 .cache/
+
+# Tests are kept locally and not published
+*_test.go
+/internal/testutil/
