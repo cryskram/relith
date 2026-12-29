@@ -9,28 +9,13 @@ import (
 )
 
 func (s *Server) resolveGitRepo(ctx context.Context, params map[string]any) (string, error) {
-	repoName := strParam(params, "repo_name")
-	if repoName == "" {
-		return "", fmt.Errorf("repo_name is required")
-	}
-
-	ok, err := s.hasRepos(ctx)
-	if err != nil {
-		return "", fmt.Errorf("check repos: %v", err)
-	}
-	if !ok {
-		return "", fmt.Errorf("repository not found: %s. %s", repoName, noReposHelp)
-	}
-
-	repo, err := s.findRepo(ctx, repoName)
+	repo, err := s.findRepo(ctx, strParam(params, "repo_name"))
 	if err != nil {
 		return "", err
 	}
-
 	if !git.IsRepo(repo.Path) {
-		return "", fmt.Errorf("%s is not a git repository: %s", repoName, repo.Path)
+		return "", fmt.Errorf("%s is not a git repository: %s", repo.Name, repo.Path)
 	}
-
 	return repo.Path, nil
 }
 
@@ -132,7 +117,7 @@ func (s *Server) handleGetDiff(ctx context.Context, params map[string]any) CallT
 	}
 
 	maxStat := intParam(params, "max_stat", 120)
-	out, err := git.Diff(ctx, workdir, base, head, maxStat)
+	out, err := git.Diff(ctx, workdir, base, head, strParam(params, "path"), maxStat)
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("git diff %s %s failed: %v", base, head, err))
 	}
@@ -141,12 +126,14 @@ func (s *Server) handleGetDiff(ctx context.Context, params map[string]any) CallT
 		return s.textContent(fmt.Sprintf("No differences between %s and %s.", base, head))
 	}
 
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Diff %s...%s:\n\n", base, head)
-	sb.WriteString(out)
-
-	return s.textContent(sb.String())
+	if len(out) > maxDiffBytes {
+		out = strings.ToValidUTF8(out[:maxDiffBytes], "") +
+			fmt.Sprintf("\n\n(cut after %d characters; pass path to see one file or directory)", maxDiffBytes)
+	}
+	return s.textContent(fmt.Sprintf("Diff from %s to %s:\n\n%s", base, head, out))
 }
+
+const maxDiffBytes = 50_000
 
 type commit struct {
 	ShortHash string

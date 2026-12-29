@@ -2,66 +2,72 @@ package git
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-func itoa(n int) string {
-	return strconv.Itoa(n)
-}
+// logFormat separates fields with 0x1f and commits with 0x1e.
+const logFormat = "--pretty=format:%H%x1f%ai%x1f%an%x1f%ae%x1f%s%x1e"
 
+// IsRepo reports whether path is the top of a working tree. Linked worktrees
+// and submodules have a .git file instead of a directory.
 func IsRepo(path string) bool {
-	info, err := os.Stat(path + "/.git")
-	return err == nil && info.IsDir()
+	_, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil
 }
 
 func run(ctx context.Context, workdir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = workdir
-	var out strings.Builder
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return strings.TrimSpace(out.String()), err
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return out.String(), nil
+	return stdout.String(), nil
 }
 
 func RecentCommits(ctx context.Context, workdir string, limit int) (string, error) {
-	format := "%H%x1f%ai%x1f%an%x1f%ae%x1f%s%x1e"
-	args := []string{"log", "-n", itoa(limit), "--pretty=format:" + format}
-	return run(ctx, workdir, args...)
+	return run(ctx, workdir, "log", "-n", strconv.Itoa(limit), logFormat)
 }
 
 func FileHistory(ctx context.Context, workdir, file string, limit int) (string, error) {
-	format := "%H%x1f%ai%x1f%an%x1f%ae%x1f%s%x1e"
-	args := []string{"log", "-n", itoa(limit), "--pretty=format:" + format, "--follow", "--", file}
-	return run(ctx, workdir, args...)
+	return run(ctx, workdir, "log", "-n", strconv.Itoa(limit), logFormat, "--follow", "--", file)
 }
 
 func Blame(ctx context.Context, workdir, file string, start, end int) (string, error) {
-	args := []string{"blame", "--line-porcelain"}
+	args := []string{"blame", "--date=short"}
 	if start > 0 && end > 0 {
-		args = append(args, "-L", itoa(start)+","+itoa(end))
+		args = append(args, "-L", strconv.Itoa(start)+","+strconv.Itoa(end))
 	}
-	args = append(args, "--", file)
-	return run(ctx, workdir, args...)
+	return run(ctx, workdir, append(args, "--", file)...)
 }
 
-func Diff(ctx context.Context, workdir, base, head string, maxStat int) (string, error) {
-	statArgs := []string{"diff", "--stat=" + itoa(maxStat), base, head}
-	stat, err := run(ctx, workdir, statArgs...)
+// Diff returns a stat summary and the patch between two refs, limited to path
+// unless it is empty.
+func Diff(ctx context.Context, workdir, base, head, path string, maxStat int) (string, error) {
+	for _, ref := range []string{base, head} {
+		// git would take it as an option, and --output=<file> writes files.
+		if strings.HasPrefix(ref, "-") {
+			return "", fmt.Errorf("invalid ref %q", ref)
+		}
+	}
+	target := []string{base, head, "--"}
+	if path != "" {
+		target = append(target, path)
+	}
+	stat, err := run(ctx, workdir, append([]string{"diff", "--stat=" + strconv.Itoa(maxStat)}, target...)...)
 	if err != nil {
 		return "", err
 	}
-	patchArgs := []string{"diff", "--no-color", base, head}
-	patch, err := run(ctx, workdir, patchArgs...)
+	patch, err := run(ctx, workdir, append([]string{"diff", "--no-color", "--no-ext-diff"}, target...)...)
 	if err != nil {
 		return "", err
 	}
