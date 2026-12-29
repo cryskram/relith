@@ -55,7 +55,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 	}
 	w.fsWatcher = fw
 
-	if err := w.addTree(w.repoPath); err != nil {
+	if err := w.addTree(w.repoPath, nil); err != nil {
 		fw.Close()
 		return fmt.Errorf("add tree: %w", err)
 	}
@@ -129,9 +129,11 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 	if event.Has(fsnotify.Create) {
 		info, err := os.Stat(event.Name)
 		if err == nil && info.IsDir() {
-			if err := w.addTree(event.Name); err != nil {
+			// Files may have landed in the directory before it was watched.
+			if err := w.addTree(event.Name, w.debouncer.Add); err != nil {
 				w.logger.Warn("add tree", "err", err, "dir", event.Name)
 			}
+			return
 		}
 	}
 
@@ -173,30 +175,35 @@ func (w *Watcher) handleChanges(paths []string) {
 	}
 }
 
-func (w *Watcher) addTree(root string) error {
+// addTree watches root and every directory below it that is not ignored,
+// reporting the files it passes to onFile if that is set.
+func (w *Watcher) addTree(root string, onFile func(relPath string)) error {
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() {
-			rel, err := filepath.Rel(w.repoPath, path)
-			if err != nil {
-				return nil
+		rel, err := filepath.Rel(w.repoPath, path)
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			if onFile != nil && !w.shouldSkip(rel) {
+				onFile(rel)
 			}
-			if rel != "." && w.shouldSkip(rel) {
+			return nil
+		}
+		if rel != "." {
+			if w.shouldSkip(rel) {
 				return filepath.SkipDir
 			}
-			if rel != "." {
-				matcher := w.ignoreMatcher()
-				if matcher != nil {
-					if err := matcher.EnterDirectory(filepath.ToSlash(rel)); err != nil {
-						return fmt.Errorf("load ignore rules for %s: %w", rel, err)
-					}
+			if matcher := w.ignoreMatcher(); matcher != nil {
+				if err := matcher.EnterDirectory(filepath.ToSlash(rel)); err != nil {
+					return fmt.Errorf("load ignore rules for %s: %w", rel, err)
 				}
 			}
-			if err := w.fsWatcher.Add(path); err != nil {
-				w.logger.Warn("watch add dir failed", "err", err, "path", path)
-			}
+		}
+		if err := w.fsWatcher.Add(path); err != nil {
+			w.logger.Warn("watch add dir failed", "err", err, "path", path)
 		}
 		return nil
 	})
@@ -242,7 +249,7 @@ func (w *Watcher) reindexAfterIgnoreChange(ctx context.Context) {
 	w.ignoreMu.Lock()
 	w.ignore = matcher
 	w.ignoreMu.Unlock()
-	if err := w.addTree(w.repoPath); err != nil {
+	if err := w.addTree(w.repoPath, nil); err != nil {
 		w.logger.Warn("refresh watched directories", "err", err)
 	}
 	if _, err := w.indexer.IndexRepo(ctx, w.repoPath, w.repoID); err != nil {
