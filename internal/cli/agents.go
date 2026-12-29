@@ -105,6 +105,9 @@ func agents(home string) []agent {
 			},
 			uninstall: func() error {
 				err := runClaude("mcp", "remove", "--scope", "user", "relith")
+				if err != nil && strings.Contains(err.Error(), "No MCP server named") {
+					err = nil
+				}
 				return errors.Join(err, editExistingJSON(oldClaudeConfig, func(config map[string]any) { removeServer(config, "mcpServers") }))
 			},
 		},

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -26,14 +27,9 @@ func Open(path string) (*sql.DB, error) {
 	}
 
 	if path != ":memory:" {
-		var journalMode string
-		if err := database.QueryRow("PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
+		if err := enableWAL(database); err != nil {
 			database.Close()
-			return nil, fmt.Errorf("enable WAL: %w", err)
-		}
-		if !strings.EqualFold(journalMode, "wal") {
-			database.Close()
-			return nil, fmt.Errorf("WAL mode not enabled (got %q)", journalMode)
+			return nil, err
 		}
 	}
 
@@ -61,4 +57,26 @@ func Open(path string) (*sql.DB, error) {
 	}
 
 	return database, nil
+}
+
+// enableWAL retries while another process is doing the same to a new database:
+// SQLite reports that conflict at once instead of honouring busy_timeout.
+func enableWAL(database *sql.DB) error {
+	const attempts, pause = 100, 50 * time.Millisecond
+	var mode string
+	var err error
+	for range attempts {
+		err = database.QueryRow("PRAGMA journal_mode=WAL").Scan(&mode)
+		if err == nil || !strings.Contains(err.Error(), "SQLITE_BUSY") {
+			break
+		}
+		time.Sleep(pause)
+	}
+	if err != nil {
+		return fmt.Errorf("enable WAL: %w", err)
+	}
+	if !strings.EqualFold(mode, "wal") {
+		return fmt.Errorf("WAL mode not enabled (got %q)", mode)
+	}
+	return nil
 }

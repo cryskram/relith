@@ -195,7 +195,8 @@ func declEnd(lines []string, start int) int {
 				}
 				continue
 			}
-			if ch == '/' && j+1 < len(line) && line[j+1] == '/' {
+			// The colon keeps URLs in quotes we do not track from hiding the rest.
+			if ch == '/' && j+1 < len(line) && line[j+1] == '/' && (j == 0 || line[j-1] != ':') {
 				break
 			}
 			switch ch {
