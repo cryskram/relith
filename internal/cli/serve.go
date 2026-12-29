@@ -87,29 +87,20 @@ func serveTUI(application *app.App, d *daemon.Daemon, addr string) error {
 
 	m := tui.NewServerModel(addr, fetch)
 
+	p := tea.NewProgram(m)
 	errCh := make(chan error, 1)
 	go func() {
-		if err := d.Run(ctx); err != nil {
-			errCh <- err
-		}
+		errCh <- d.Run(ctx)
+		p.Quit() // a daemon that failed to start should not leave the UI running
 	}()
 
-	p := tea.NewProgram(m)
-	if _, err := p.Run(); err != nil {
-		return err
-	}
-
+	_, uiErr := p.Run()
 	cancel()
-
-	select {
-	case err := <-errCh:
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return err
-		}
-	default:
+	err := <-errCh
+	if errors.Is(err, context.Canceled) {
+		err = nil
 	}
-
-	return nil
+	return errors.Join(uiErr, err)
 }
 
 func openServeDB(ctx context.Context, application *app.App) error {

@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
@@ -19,11 +21,12 @@ import (
 var indexCmd = &cobra.Command{
 	Use:   "index [repo-path]",
 	Short: "Index a repository",
-	Long: `Index a repository by its path. If no path is given, all pending repositories are indexed.
+	Long: `Index a repository by its path. If no path is given, all repositories are indexed.
+Files that have not changed since the last run are skipped.
 
 Examples:
   relith index /path/to/repo    Index a specific repository by path
-  relith index                  Index all pending repositories`,
+  relith index                  Index all repositories`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		app, err := openDB()
@@ -35,7 +38,10 @@ Examples:
 		q := db.New(app.db)
 
 		if len(args) == 1 {
-			repoPath := args[0]
+			repoPath, err := filepath.Abs(args[0])
+			if err != nil {
+				return fmt.Errorf("resolve path: %w", err)
+			}
 			repo, err := q.GetRepoByPath(context.Background(), repoPath)
 			if err != nil {
 				if err == sql.ErrNoRows {
@@ -51,6 +57,11 @@ Examples:
 			return fmt.Errorf("list repos: %w", err)
 		}
 
+		if len(repos) == 0 {
+			fmt.Println("No repositories to index. Use 'relith repo add <path>' first.")
+			return nil
+		}
+
 		var indexed int
 		for _, repo := range repos {
 			if err := indexRepo(app, q, repo); err != nil {
@@ -60,10 +71,9 @@ Examples:
 			indexed++
 		}
 
-		if indexed == 0 {
-			fmt.Println("No repositories to index. Use 'relith repo add <path>' first.")
-		} else {
-			fmt.Printf("Indexed %d repository(ies)\n", indexed)
+		fmt.Printf("Indexed %d repository(ies)\n", indexed)
+		if failed := len(repos) - indexed; failed > 0 {
+			return fmt.Errorf("%d repository(ies) could not be indexed", failed)
 		}
 		return nil
 	},
@@ -93,24 +103,30 @@ func indexRepoTUI(app *cliApp, repo db.Repository) error {
 	silentLog := slog.New(slog.DiscardHandler)
 	idx := indexer.New(app.db, silentLog, app.cfg.Indexer)
 
-	eventCh := make(chan indexer.ProgressEvent, 100)
-
+	// Leaving the UI early must also stop the indexer behind it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := make(chan indexer.ProgressEvent, 100)
+	idx.OnProgress(func(evt indexer.ProgressEvent) {
+		select {
+		case events <- evt:
+		case <-ctx.Done():
+		}
+	})
+	done := make(chan error, 1)
 	go func() {
-		defer close(eventCh)
-		ctx := context.Background()
-		idx.OnProgress(func(evt indexer.ProgressEvent) {
-			eventCh <- evt
-		})
+		defer close(events)
 		_, err := idx.IndexRepo(ctx, repo.Path, repo.ID)
 		if err != nil {
-			eventCh <- indexer.ProgressEvent{
-				Phase: "complete",
-				Error: err,
+			select {
+			case events <- indexer.ProgressEvent{Phase: "complete", Error: err}:
+			case <-ctx.Done():
 			}
 		}
+		done <- err
 	}()
 
-	p := tea.NewProgram(tui.NewProgress(eventCh, repo.Name))
-	_, err := p.Run()
-	return err
+	_, err := tea.NewProgram(tui.NewProgress(events, repo.Name)).Run()
+	cancel()
+	return errors.Join(err, <-done)
 }

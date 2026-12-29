@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -56,18 +55,13 @@ var statusCmd = &cobra.Command{
 				statusIcon = tui.SuccessStyle.Render("✓")
 			case "indexing":
 				statusIcon = tui.HighlightStyle.Render("◐")
-			case "pending":
-				statusIcon = tui.MutedStyle.Render("○")
+			case "failed":
+				statusIcon = tui.ErrorStyle.Render("✗")
 			}
 
-			var chunkCount int64
-			if r.Status == "ready" {
-				rows, err := q.GetChunkCountsByRepo(context.Background(), r.ID)
-				if err == nil {
-					for _, row := range rows {
-						chunkCount += row.ChunkCount
-					}
-				}
+			chunkCount, err := q.CountRepoChunks(context.Background(), r.ID)
+			if err != nil {
+				return fmt.Errorf("count chunks: %w", err)
 			}
 
 			path := r.Path
@@ -89,37 +83,9 @@ var statusCmd = &cobra.Command{
 			tui.SubtitleStyle.Render("Totals:"),
 			tui.InfoStyle.Render(fmt.Sprintf("%d files, %d chunks across %d repositories", totalFiles, totalChunks, len(repos))))
 
-		stats, err := q.GetStats(context.Background())
-		if err == nil {
-			rawBytes := toInt64(stats.TotalRawBytes)
-			chunkBytes := toInt64(stats.TotalChunkBytes)
-			if rawBytes > 0 {
-				rawMB := float64(rawBytes) / (1024 * 1024)
-				chunkMB := float64(chunkBytes) / (1024 * 1024)
-				savings := (1 - float64(chunkBytes)/float64(rawBytes)) * 100
-				sep := strings.Repeat("─", 40)
-				fmt.Println(tui.MutedStyle.Render(sep))
-				fmt.Printf("  %s → %s  %s\n",
-					tui.InfoStyle.Render(fmt.Sprintf("%d files (%.1f MB)", stats.DocCount, rawMB)),
-					tui.InfoStyle.Render(fmt.Sprintf("%d chunks (%.1f MB)", stats.ChunkCount, chunkMB)),
-					tui.SuccessStyle.Render(fmt.Sprintf("%.1f%% less", savings)))
-			}
-		}
 		fmt.Println()
 		return nil
 	},
-}
-
-func toInt64(v interface{}) int64 {
-	switch n := v.(type) {
-	case int64:
-		return n
-	case float64:
-		return int64(n)
-	case int:
-		return int64(n)
-	}
-	return 0
 }
 
 func init() {

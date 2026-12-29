@@ -72,17 +72,22 @@ func removeRepoPlain(app *cliApp, repo db.Repository) error {
 }
 
 func removeRepoTUI(app *cliApp, repo db.Repository) error {
+	var removeErr error
 	doneCh := make(chan error, 1)
-
+	finished := make(chan struct{})
 	go func() {
-		doneCh <- indexer.DeleteRepoWithData(context.Background(), app.db, repo.ID)
-		close(doneCh)
+		defer close(finished)
+		removeErr = indexer.DeleteRepoWithData(context.Background(), app.db, repo.ID)
+		doneCh <- removeErr
 	}()
 
-	m := tui.NewSpinner(fmt.Sprintf("Removing %s (%s)...", repo.Name, repo.Path), doneCh)
-	p := tea.NewProgram(m)
-	if _, err := p.Run(); err != nil {
+	label := fmt.Sprintf("Removing %s (%s)...", repo.Name, repo.Path)
+	if _, err := tea.NewProgram(tui.NewSpinner(label, doneCh)).Run(); err != nil {
 		return err
+	}
+	<-finished
+	if removeErr != nil {
+		return fmt.Errorf("delete repo: %w", removeErr)
 	}
 
 	fmt.Printf("Removed repository: id=%d  name=%s  path=%s\n", repo.ID, repo.Name, repo.Path)

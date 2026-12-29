@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strconv"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -29,14 +28,7 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 		}
 		defer app.close()
 
-		limitStr, _ := cmd.Flags().GetString("limit")
-		limit := app.cfg.Search.MaxResults
-		if limitStr != "" {
-			parsed, err := strconv.Atoi(limitStr)
-			if err == nil && parsed > 0 {
-				limit = parsed
-			}
-		}
+		limit, _ := cmd.Flags().GetInt("limit")
 
 		searcher := search.New(app.db, app.logger, app.cfg.Search)
 		results, err := searcher.Search(context.Background(), args[0], limit)
@@ -53,7 +45,7 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		for i, r := range results {
-			fmt.Fprintf(w, "%d.\t%s\t[%s]\n", i+1, r.Path, r.RepoName)
+			fmt.Fprintf(w, "%d.\t%s:%d\t[%s]\n", i+1, r.Path, r.Line, r.RepoName)
 			fmt.Fprintf(w, "\t%s\n", truncateForDisplay(r.Content, 120))
 			fmt.Fprintln(w, "\t")
 		}
@@ -65,7 +57,7 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 
 func init() {
 	rootCmd.AddCommand(searchCmd)
-	searchCmd.Flags().String("limit", "", "Max results (default: from config)")
+	searchCmd.Flags().Int("limit", 0, "Max results (default: from config)")
 }
 
 func truncateForDisplay(s string, n int) string {

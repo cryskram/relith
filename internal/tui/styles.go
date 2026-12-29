@@ -37,13 +37,5 @@ var (
 	HighlightStyle = lipgloss.NewStyle().
 			Foreground(Gold)
 
-	ProgressBarEmpty = lipgloss.Color("#333333")
-	ProgressBarFill  = Orange
-
-	BoxStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(Orange).
-			Padding(1, 2)
-
 	spinnerStyle = lipgloss.NewStyle().Foreground(Orange)
 )
