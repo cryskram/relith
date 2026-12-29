@@ -35,7 +35,3 @@ ORDER BY path;
 SELECT id FROM documents
 WHERE repo_id = ?
   AND (path = sqlc.arg(path) OR SUBSTR(path, 1, LENGTH(CAST(sqlc.arg(prefix) AS TEXT))) = sqlc.arg(prefix));
-
--- name: DeleteDocument :exec
-DELETE FROM documents
-WHERE id = ?;

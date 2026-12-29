@@ -1,6 +1,9 @@
 package indexer
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 var extLangMap = map[string]string{
 	".go":         "Go",
@@ -91,8 +94,6 @@ var extLangMap = map[string]string{
 	".vue":        "Vue",
 	".svelte":     "Svelte",
 	".astro":      "Astro",
-	".sqlite":     "SQL",
-	".db":         "SQL",
 }
 
 var codeLangs = map[string]bool{
@@ -111,21 +112,15 @@ var codeLangs = map[string]bool{
 	"SQL": true,
 }
 
-func isCodeLang(lang string) bool {
-	return codeLangs[lang]
-}
-
 func DetectLanguage(path string) string {
-	lower := strings.ToLower(path)
-	for ext, lang := range extLangMap {
-		if strings.HasSuffix(lower, ext) {
-			return lang
-		}
+	name := strings.ToLower(filepath.Base(path))
+	if lang, ok := extLangMap[filepath.Ext(name)]; ok {
+		return lang
 	}
-	if strings.HasSuffix(lower, "makefile") {
+	switch {
+	case strings.HasSuffix(name, "makefile"):
 		return "Makefile"
-	}
-	if strings.HasSuffix(lower, "dockerfile") {
+	case strings.HasSuffix(name, "dockerfile"):
 		return "Dockerfile"
 	}
 	return ""

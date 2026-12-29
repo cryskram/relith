@@ -52,14 +52,14 @@ var binaryExts = map[string]bool{
 	".pyc": true, ".pyo": true, ".class": true, ".jar": true, ".war": true,
 	".deb": true, ".rpm": true, ".dmg": true, ".iso": true, ".img": true,
 	".log": true, ".dump": true, ".core": true,
-	".min.js": true, ".min.css": true,
+	".db": true, ".sqlite": true, ".sqlite3": true,
 }
 
 type FileInfo struct {
 	RelPath  string
 	FullPath string
 	Size     int64
-	ModTime  int64
+	ModTime  int64 // nanoseconds since the epoch
 }
 
 var highValueFiles = map[string]bool{
@@ -165,6 +165,9 @@ func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 	var high, normal []FileInfo
 	err = filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if path == rootPath {
+				return err
+			}
 			return nil
 		}
 
@@ -196,40 +199,36 @@ func WalkRepo(rootPath string, maxFileSize int64) ([]FileInfo, error) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil {
-			return nil
-		}
-
-		if info.Size() == 0 {
-			return nil
-		}
-		if maxFileSize > 0 && info.Size() > maxFileSize {
-			return nil
-		}
-
-		ext := strings.ToLower(filepath.Ext(rel))
-		if binaryExts[ext] {
-			return nil
-		}
-		name := strings.ToLower(filepath.Base(rel))
-		if strings.HasPrefix(name, ".") {
+		if err != nil || !indexable(rel, info, maxFileSize) {
 			return nil
 		}
 
 		files := &normal
-		if highValueFiles[name] {
+		if highValueFiles[filepath.Base(rel)] {
 			files = &high
 		}
-		*files = append(*files, FileInfo{
-			RelPath:  rel,
-			FullPath: path,
-			Size:     info.Size(),
-			ModTime:  info.ModTime().UnixNano(),
-		})
+		*files = append(*files, newFileInfo(rel, path, info))
 		return nil
 	})
 
 	return append(high, normal...), err
+}
+
+func newFileInfo(relPath, fullPath string, info fs.FileInfo) FileInfo {
+	return FileInfo{RelPath: relPath, FullPath: fullPath, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
+}
+
+// indexable decides from metadata alone whether a file belongs in the index.
+// info must come from Lstat: following symlinks could index files outside the
+// repository.
+func indexable(relPath string, info fs.FileInfo, maxFileSize int64) bool {
+	if !info.Mode().IsRegular() || info.Size() == 0 || (maxFileSize > 0 && info.Size() > maxFileSize) {
+		return false
+	}
+	name := strings.ToLower(filepath.Base(relPath))
+	return !strings.HasPrefix(name, ".") &&
+		!binaryExts[filepath.Ext(name)] &&
+		!strings.HasSuffix(name, ".min.js") && !strings.HasSuffix(name, ".min.css")
 }
 
 func addNestedIgnoreFile(matcher *gitignore.Matcher, dir, relDir string) error {

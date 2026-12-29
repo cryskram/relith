@@ -204,29 +204,3 @@ func (q *Queries) UpdateRepoFileCount(ctx context.Context, arg UpdateRepoFileCou
 	_, err := q.db.ExecContext(ctx, updateRepoFileCount, arg.Delta, arg.ID)
 	return err
 }
-
-const updateRepoStatus = `-- name: UpdateRepoStatus :exec
-UPDATE repositories
-SET status = ?,
-    last_indexed_at = ?,
-    file_count = ?,
-    updated_at = CURRENT_TIMESTAMP
-WHERE id = ?
-`
-
-type UpdateRepoStatusParams struct {
-	Status        string       `json:"status"`
-	LastIndexedAt sql.NullTime `json:"last_indexed_at"`
-	FileCount     int64        `json:"file_count"`
-	ID            int64        `json:"id"`
-}
-
-func (q *Queries) UpdateRepoStatus(ctx context.Context, arg UpdateRepoStatusParams) error {
-	_, err := q.db.ExecContext(ctx, updateRepoStatus,
-		arg.Status,
-		arg.LastIndexedAt,
-		arg.FileCount,
-		arg.ID,
-	)
-	return err
-}

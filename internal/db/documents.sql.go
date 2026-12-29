@@ -53,16 +53,6 @@ func (q *Queries) CreateDocument(ctx context.Context, arg CreateDocumentParams) 
 	return i, err
 }
 
-const deleteDocument = `-- name: DeleteDocument :exec
-DELETE FROM documents
-WHERE id = ?
-`
-
-func (q *Queries) DeleteDocument(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, deleteDocument, id)
-	return err
-}
-
 const getDocument = `-- name: GetDocument :one
 SELECT id, repo_id, path, size, hash, mod_time, mime_type, language, created_at, updated_at FROM documents
 WHERE id = ?

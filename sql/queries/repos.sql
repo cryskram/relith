@@ -44,11 +44,3 @@ SELECT
   (SELECT CAST(COALESCE(SUM(LENGTH(content)), 0) AS INTEGER) FROM chunks) AS total_chunk_bytes,
   (SELECT COUNT(*) FROM symbols) AS symbol_count,
   (SELECT COUNT(*) FROM refs) AS ref_count;
-
--- name: UpdateRepoStatus :exec
-UPDATE repositories
-SET status = ?,
-    last_indexed_at = ?,
-    file_count = ?,
-    updated_at = CURRENT_TIMESTAMP
-WHERE id = ?;

@@ -70,23 +70,7 @@ func ExtractReferences(content string) []Ref {
 			continue
 		}
 
-		var lowerBuf [64]byte
-		nameLen := len(name)
-		var lower []byte
-		if nameLen > 64 {
-			lower = make([]byte, nameLen)
-		} else {
-			lower = lowerBuf[:nameLen]
-		}
-		for j := 0; j < nameLen; j++ {
-			b := name[j]
-			if b >= 'A' && b <= 'Z' {
-				lower[j] = b - 'A' + 'a'
-			} else {
-				lower[j] = b
-			}
-		}
-		if skipWords[string(lower)] {
+		if skipWords[strings.ToLower(name)] {
 			continue
 		}
 
@@ -99,7 +83,7 @@ func ExtractReferences(content string) []Ref {
 			linEnd++
 		}
 		lineStr := content[linStart:linEnd]
-		trimmed := stringsTrimSpace(lineStr)
+		trimmed := strings.TrimSpace(lineStr)
 		if len(trimmed) > 120 {
 			trimmed = trimmed[:117] + "..."
 		}
@@ -125,18 +109,4 @@ func ExtractReferences(content string) []Ref {
 	}
 
 	return refs
-}
-
-func stringsTrimSpace(s string) string {
-	start, end := 0, len(s)
-	for start < end && (s[start] == ' ' || s[start] == '\t') {
-		start++
-	}
-	for end > start && (s[end-1] == ' ' || s[end-1] == '\t') {
-		end--
-	}
-	if start >= end {
-		return ""
-	}
-	return s[start:end]
 }

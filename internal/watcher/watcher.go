@@ -153,7 +153,7 @@ func (w *Watcher) handleChanges(paths []string) {
 		info, err := os.Stat(fullPath)
 		if os.IsNotExist(err) {
 			w.logger.Debug("file removed", "path", relPath)
-			if err := w.indexer.DeleteFile(ctx, w.repoID, relPath); err != nil {
+			if err := w.indexer.DeletePath(ctx, w.repoID, relPath); err != nil {
 				w.logger.Error("delete failed", "err", err, "path", relPath)
 			}
 			continue
