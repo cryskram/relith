@@ -50,11 +50,3 @@ func DefaultDataDir() (string, error) {
 		return filepath.Join(home, ".local", "share", "relith"), nil
 	}
 }
-
-func DefaultSocketPath() (string, error) {
-	dataDir, err := DefaultDataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dataDir, "relith.sock"), nil
-}

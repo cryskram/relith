@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,7 +19,6 @@ var (
 type Config struct {
 	Core    CoreConfig    `mapstructure:"core"`
 	Daemon  DaemonConfig  `mapstructure:"daemon"`
-	MCP     MCPConfig     `mapstructure:"mcp"`
 	Indexer IndexerConfig `mapstructure:"indexer"`
 	Watcher WatcherConfig `mapstructure:"watcher"`
 	Search  SearchConfig  `mapstructure:"search"`
@@ -32,12 +32,6 @@ type DaemonConfig struct {
 	Socket  string `mapstructure:"socket"`
 	TCPHost string `mapstructure:"tcp_host"`
 	TCPPort int    `mapstructure:"tcp_port"`
-}
-
-type MCPConfig struct {
-	Enabled   bool   `mapstructure:"enabled"`
-	Transport string `mapstructure:"transport"`
-	TCPPort   int    `mapstructure:"tcp_port"`
 }
 
 type IndexerConfig struct {
@@ -66,10 +60,6 @@ func setDefaults(v *viper.Viper) error {
 	v.SetDefault("daemon.tcp_host", "127.0.0.1")
 	v.SetDefault("daemon.tcp_port", 9876)
 
-	v.SetDefault("mcp.enabled", true)
-	v.SetDefault("mcp.transport", "stdio")
-	v.SetDefault("mcp.tcp_port", 9877)
-
 	v.SetDefault("indexer.concurrency", 4)
 	v.SetDefault("indexer.max_file_size", 10*1024*1024)
 	v.SetDefault("watcher.enabled", true)
@@ -87,9 +77,6 @@ func validate(cfg *Config) error {
 	}
 	if cfg.Daemon.TCPPort < 1 || cfg.Daemon.TCPPort > 65535 {
 		return fmt.Errorf("daemon tcp_port: %w", ErrInvalidPort)
-	}
-	if cfg.MCP.TCPPort < 1 || cfg.MCP.TCPPort > 65535 {
-		return fmt.Errorf("mcp tcp_port: %w", ErrInvalidPort)
 	}
 	if cfg.Indexer.Concurrency < 1 {
 		cfg.Indexer.Concurrency = 1
@@ -111,11 +98,13 @@ func Load() (*Config, error) {
 	if err == nil {
 		v.AddConfigPath(configDir)
 	}
-	v.AddConfigPath(".")
 	v.SetConfigName("relith")
 	v.SetConfigType("yaml")
 
-	_ = v.ReadInConfig()
+	var notFound viper.ConfigFileNotFoundError
+	if err := v.ReadInConfig(); err != nil && !errors.As(err, &notFound) {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
 
 	v.SetEnvPrefix("RELITH")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
@@ -126,17 +115,17 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	if rest, ok := strings.CutPrefix(cfg.Core.DataDir, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("expand data_dir: %w", err)
+		}
+		cfg.Core.DataDir = filepath.Join(home, rest)
+	}
+
 	if err := validate(&cfg); err != nil {
 		return nil, err
 	}
 
 	return &cfg, nil
-}
-
-func FilePath() (string, error) {
-	configDir, err := DefaultConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(configDir, "relith.yaml"), nil
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,13 +20,11 @@ import (
 type Daemon struct {
 	app      *app.App
 	apiSrv   *api.Server
-	watchers []*watcher.Watcher
+	watchers map[int64]*watcher.Watcher // by repository id
 }
 
 func New(a *app.App) *Daemon {
-	return &Daemon{
-		app: a,
-	}
+	return &Daemon{app: a, watchers: map[int64]*watcher.Watcher{}}
 }
 
 func (d *Daemon) Run(ctx context.Context) error {
@@ -52,18 +49,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.apiSrv.Start(); err != nil {
 		return fmt.Errorf("api server: %w", err)
 	}
-	defer d.stopAPI(ctx)
+	defer d.stopAPI()
 
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	if err := d.startWatchers(ctx); err != nil {
-		slog.Warn("watcher startup failed", "err", err)
-	}
+	watching := make(chan struct{})
+	go func() {
+		defer close(watching)
+		d.watchRepos(ctx)
+	}()
 
 	<-ctx.Done()
-
-	d.stopWatchers()
+	<-watching
 
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil
@@ -71,45 +69,84 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (d *Daemon) startWatchers(ctx context.Context) error {
-	cfg := d.app.Config
-	if cfg == nil || !cfg.Watcher.Enabled {
-		return nil
+// repoSyncInterval is how soon repositories added or removed by another
+// process are noticed.
+const repoSyncInterval = 10 * time.Second
+
+func (d *Daemon) watchRepos(ctx context.Context) {
+	if d.app.Config == nil || !d.app.Config.Watcher.Enabled {
+		return
 	}
+	defer d.stopWatchers()
+	ticker := time.NewTicker(repoSyncInterval)
+	defer ticker.Stop()
+	for {
+		if err := d.syncRepos(ctx); err != nil && ctx.Err() == nil {
+			d.app.Logger.Error("sync repositories", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
 
-	idx := indexer.New(d.app.DB, d.app.Logger, cfg.Indexer)
-
+// syncRepos watches every registered repository and indexes newly watched ones
+// to catch up on changes made while nothing was watching.
+func (d *Daemon) syncRepos(ctx context.Context) error {
 	repos, err := db.New(d.app.DB).ListRepos(ctx)
 	if err != nil {
 		return fmt.Errorf("list repos: %w", err)
 	}
 
-	slog.Info("starting file watcher", "repos", len(repos))
+	idx := indexer.New(d.app.DB, d.app.Logger, d.app.Config.Indexer)
+	registered := map[int64]bool{}
+	var added []db.Repository
 	for _, repo := range repos {
-		w := watcher.New(repo.Path, repo.ID, idx, d.app.Logger, cfg.Watcher)
-		if err := w.Start(ctx); err != nil {
-			slog.Error("start watcher", "err", err, "repo", repo.Path)
+		registered[repo.ID] = true
+		if d.watchers[repo.ID] != nil {
 			continue
 		}
-		d.watchers = append(d.watchers, w)
+		if _, err := os.Stat(repo.Path); err != nil {
+			continue // not mounted yet, or gone; look again next time
+		}
+		w := watcher.New(repo.Path, repo.ID, idx, d.app.Logger, d.app.Config.Watcher)
+		if err := w.Start(ctx); err != nil {
+			d.app.Logger.Error("start watcher", "err", err, "repo", repo.Path)
+			continue
+		}
+		d.watchers[repo.ID] = w
+		added = append(added, repo)
+	}
+	for id, w := range d.watchers {
+		if !registered[id] {
+			w.Stop()
+			delete(d.watchers, id)
+		}
+	}
+	for _, repo := range added {
+		if _, err := idx.IndexRepo(ctx, repo.Path, repo.ID); err != nil && ctx.Err() == nil {
+			d.app.Logger.Error("index repository", "err", err, "repo", repo.Path)
+		}
 	}
 	return nil
 }
 
 func (d *Daemon) stopWatchers() {
-	for _, w := range d.watchers {
+	for id, w := range d.watchers {
 		w.Stop()
+		delete(d.watchers, id)
 	}
-	d.watchers = nil
 }
 
-func (d *Daemon) stopAPI(ctx context.Context) {
+func (d *Daemon) stopAPI() {
 	if d.apiSrv != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := d.apiSrv.Stop(shutdownCtx); err != nil {
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-				slog.Error("stop api server", "err", err)
+				d.app.Logger.Error("stop api server", "err", err)
 			}
 		}
 	}
@@ -142,7 +179,7 @@ func (d *Daemon) openDB() error {
 func (d *Daemon) closeDB() {
 	if d.app.DB != nil {
 		if err := d.app.DB.Close(); err != nil {
-			slog.Error("close database", "err", err)
+			d.app.Logger.Error("close database", "err", err)
 		}
 	}
 }
