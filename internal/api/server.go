@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/cryskram/relith/internal/config"
@@ -49,17 +50,42 @@ func New(database *sql.DB, logger *slog.Logger, cfg *config.Config) *Server {
 	mux.HandleFunc("GET /v1/content", h.content)
 
 	httpSrv := &http.Server{
-		Handler:     mux,
+		Handler:     localOnly(cfg.Daemon, mux),
 		ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 	}
 
-	discard := slog.New(slog.DiscardHandler)
 	return &Server{
 		http:   httpSrv,
-		logger: discard,
+		logger: logger,
 		cfg:    cfg.Daemon,
 	}
+}
+
+// localOnly keeps websites open in the user's browser away from the API. They
+// can reach a loopback port, either directly or by pointing their own DNS name
+// at it, and the API serves source code without authentication.
+func localOnly(cfg config.DaemonConfig, next http.Handler) http.Handler {
+	next = http.NewCrossOriginProtection().Handler(next)
+	if cfg.Socket != "" || !isLoopback(cfg.TCPHost) {
+		return next // no browser can reach it, or it is exposed on purpose
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !isLoopback(strings.Trim(host, "[]")) {
+			writeError(w, http.StatusForbidden, "host not allowed: "+r.Host)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) Start() error {

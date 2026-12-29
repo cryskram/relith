@@ -179,7 +179,7 @@
     function escapeHtml(s) {
       const d = document.createElement('div')
       d.textContent = s || ''
-      return d.innerHTML
+      return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;')
     }
 
     function truncate(s, n) {
@@ -243,7 +243,6 @@
         }
         const raw = s.raw_mb.toFixed(1)
         const chunk = s.chunk_mb.toFixed(1)
-        const pct = s.savings_pct.toFixed(1)
         $('stats-banner').innerHTML = `
           <span class="text-gray-400">Relith indexed</span>
           <span class="text-gray-300 font-medium">${s.doc_count.toLocaleString()}</span>
@@ -253,9 +252,7 @@
           <span class="text-gray-300 font-medium">${s.chunk_count.toLocaleString()}</span>
           <span class="text-gray-400">chunks (</span>
           <span class="text-gray-300">${chunk} MB</span>
-          <span class="text-gray-400">) -</span>
-          <span class="text-emerald-400 font-semibold">${pct}% less</span>
-          <span class="text-gray-400">context than full-file reads</span>
+          <span class="text-gray-400">)</span>
         `
       } catch {}
     }
@@ -342,7 +339,7 @@
           const r = await fetch(API + '/v1/repos/' + id)
           const repo = await r.json()
           if (repo.error) {
-            detail.innerHTML = '<span class="text-red-400">' + repo.error + '</span>'
+            detail.innerHTML = '<span class="text-red-400">' + escapeHtml(repo.error) + '</span>'
             return
           }
           const lastIdx = repo.LastIndexedAt || repo.last_indexed_at
@@ -360,7 +357,7 @@
               </button>
             </div>`
         } catch (e) {
-          detail.innerHTML = '<span class="text-red-400">' + e.message + '</span>'
+          detail.innerHTML = '<span class="text-red-400">' + escapeHtml(e.message) + '</span>'
         }
       }
     }
