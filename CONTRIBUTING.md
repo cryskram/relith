@@ -31,8 +31,7 @@ make build-all          # builds bin/relith, bin/relithd, bin/relithmcp
 
 ```bash
 make build        # compile all packages
-make test         # race-enabled unit tests
-make coverage     # test coverage + html report (coverage.html)
+make test         # race-enabled unit tests, if you have them locally
 make vet          # go vet
 make lint         # golangci-lint (v2)
 make fmt          # gofmt
@@ -62,10 +61,9 @@ make sqlc         # regenerate sqlc code after editing sql/ queries
 ## Making changes
 
 1. **Create a branch** (`git checkout -b feature/your-change`).
-2. **Write or update tests.** New behavior should ship with tests. Relith targets solid coverage, and CI enforces it via Codecov.
+2. **Test your change.** Test files (`*_test.go`, `internal/testutil`) are not part of the published repository. Describe in the pull request how you checked the change.
 3. **Run the full gate locally:**
    ```bash
-   make test
    make lint
    make vet
    make fmt
@@ -78,7 +76,7 @@ make sqlc         # regenerate sqlc code after editing sql/ queries
 Migrations live in `sql/migrations` and are embedded into the binary via `//go:embed` - no build step needed. To add one:
 
 1. Create `sql/migrations/000NN_description.sql` using the same `-- +goose Up` / `-- +goose Down` format as existing files.
-2. Add a test that exercises the new schema (see `internal/db/sqlite_test.go` for patterns).
+2. Run `make sqlc`, then start any relith command against a copy of an existing database to check the upgrade.
 
 ## Adding or changing a database query
 
@@ -91,8 +89,8 @@ sqlc generate    # or: make sqlc
 ## Adding an MCP tool
 
 1. Implement the handler in `internal/mcp/tools.go` following the existing `handleX` pattern.
-2. Register it in `Server.registerTools` (`internal/mcp/server.go`).
-3. Add a JSON-RPC test in `internal/mcp/server_test.go`.
+2. Describe it in `internal/mcp/tool_definitions.go` and register it in `Server.registerTools` (`internal/mcp/server.go`).
+3. Keep the output short and put a limit on every listing.
 4. Document the tool in the README tool table.
 
 ## Benchmarks

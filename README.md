@@ -8,7 +8,6 @@
 <p align="center">
   <a href="https://github.com/cryskram/relith/releases"><img src="https://img.shields.io/github/v/release/cryskram/relith?style=for-the-badge&logo=github&color=e94560" alt="Release"></a>
   <a href="https://github.com/cryskram/relith/stargazers"><img src="https://img.shields.io/github/stars/cryskram/relith?style=for-the-badge&logo=github&color=3178C6" alt="Stars"></a>
-  <a href="https://app.codecov.io/gh/cryskram/relith"><img src="https://img.shields.io/codecov/c/github/cryskram/relith?style=for-the-badge&logo=codecov&color=F01F7A" alt="Coverage"></a>
   <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=for-the-badge&logo=go" alt="Go"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" alt="License"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-linux%20%7C%20windows%20%7C%20macOS-969696?style=for-the-badge" alt="Platform"></a>
@@ -31,7 +30,7 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 
 | | ripgrep | ast-grep | Sourcegraph | Relith |
 |---|---|---|---|---|
-| **Search** | Regex over files | Structural (AST) patterns | Regex + keyword + semantic (hosted) | Regex/FTS over a shared index |
+| **Search** | Regex over files | Structural (AST) patterns | Regex + keyword + semantic (hosted) | Full-text over a shared index |
 | **Multi-repo** | Per invocation | Per directory | Yes (hosted) | Yes - one index |
 | **Symbols & references** | No | Partial (structural) | Yes (SCIP) | Heuristic extraction; precision varies by language |
 | **Callers/callees & graph** | No | No | Yes (code navigation) | Yes (knowledge graph) |
@@ -42,29 +41,29 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 
 ## Features
 
-- **MCP-native** - 24 tools for AI assistants: code search/navigation, graph queries, Git history, and explicit project-context save/search/archive
+- **MCP-native** - 25 tools for AI assistants: code search/navigation, graph queries, Git history, and explicit project-context save/search/archive
+- **Small answers** - results carry line numbers and `get_file_content` reads line ranges, so agents fetch the part they need instead of whole files
 - **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), per-line blame, and full patches between any two refs
 - **Cross-file reasoning** - one `trace_context` bundle combining FTS search + symbol matches + references + graph neighbors
 - **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges; visualized with an interactive D3.js force-directed graph
 - **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; notes are lexical-searchable and can be archived. Semantic retrieval is planned for v0.9.
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
 - **Multi-repo** - index unlimited repos, search across all at once
-- **Self-healing watcher** - auto-reindexes changed files via fsnotify (enabled via watcher.enabled, default on)
+- **File watcher** - the daemon re-indexes files as they change, and catches up on changes made while it was not running
 - **Terminal UI** - Bubble Tea progress bars, spinners, and a server dashboard
 - **REST API** - HTTP server for scripts, CI pipelines, and programmatic access
 - **Local-first, zero runtime** - static Go binaries in one download, no npm/pip/uv, Docker optional; retrieved context may be sent onward by your configured AI client
 
 ### Performance
 
-Linux kernel, 94,989 files, 1.7M chunks:
+Go standard library, 9,498 files, 212,906 chunks:
 
-| Phase | Time |
-|-------|------|
-| Walk + index | 14m 40s |
-| Graph build | 1m 8s |
-| **Total** | **15m 48s** |
+| Run | Time |
+|-----|------|
+| First index, including the graph | 49 s |
+| Nothing changed | 0.15 s |
 
-Reproduce it on your machine with [`bench/index-kernel.sh`](bench/index-kernel.sh) - see [docs/benchmarks.md](docs/benchmarks.md).
+Measured on one developer machine. [docs/benchmarks.md](docs/benchmarks.md) describes how to run a larger benchmark on the Linux kernel.
 
 ## Quick Start
 
@@ -101,7 +100,7 @@ Interactive commands (`index`, `remove`, `serve`) render a Bubble Tea TUI automa
 | `relith repo add <path>` | Register a repository for indexing |
 | `relith repo list` | List all indexed repositories |
 | `relith repo remove <id-or-name>` | Remove a repository and all its data |
-| `relith index [path]` | Index a repo (or all pending) |
+| `relith index [path]` | Index a repo (or all of them); unchanged files are skipped |
 | `relith search <query>` | Full-text search across all indexed code |
 | `relith status` | Show indexing status with file/chunk counts |
 | `relith serve` | Start the daemon (REST API + graph UI + file watcher) |
@@ -150,7 +149,8 @@ These shell out to your system `git`, so they always match the repo's real state
 | Agent | Where |
 |-------|-------|
 | **Cursor** | Settings → MCP Servers → Add: command `/path/to/relithmcp` |
-| **Claude Code** | `~/.config/claude/mcp.json` → `{"mcpServers": {"relith": {"command": "/path/to/relithmcp"}}}` |
+| **Claude Code** | `claude mcp add --scope user relith -- /path/to/relithmcp` |
+| **OpenCode** | `~/.config/opencode/opencode.json` → `{"mcp": {"servers": {"relith": {"type": "local", "command": ["/path/to/relithmcp"]}}}}` |
 | **Pi** | `pi mcp add --local relith --exposure deferred -- "$PWD/bin/relithmcp"` (approve project trust, then verify with `pi mcp list`) |
 
 ## Shared project context
@@ -173,19 +173,19 @@ Via the daemon:
 curl -s 127.0.0.1:9876/v1/health
 curl -s "127.0.0.1:9876/v1/search?q=sqlite"
 curl -s "127.0.0.1:9876/v1/search?q=sqlite&repo=my-repo&language=Go&path=internal/"
-curl -s 127.0.0.1:9876/v1/graph          # interactive graph (browser)
-curl -s 127.0.0.1:9876/v1/graph?repo=my-repo  # graph data (JSON)
+curl -s "127.0.0.1:9876/v1/graph?repo=my-repo"  # graph data (JSON)
 ```
+
+The dashboard with the interactive graph is at <http://127.0.0.1:9876/>. The API has no authentication, so keep it on the loopback address unless you trust the network.
 
 ## Configuration
 
-`~/.config/relith/relith.yaml` (or `%LOCALAPPDATA%\Relith\relith.yaml`). Any key overrides with a `RELITH_` env var (`RELITH_INDEXER_CONCURRENCY=8`).
+`~/.config/relith/relith.yaml` (`%AppData%\relith\relith.yaml` on Windows, `~/Library/Application Support/relith/relith.yaml` on macOS). Any key overrides with a `RELITH_` env var (`RELITH_INDEXER_CONCURRENCY=8`).
 
 ```yaml
 core:
   data_dir: ~/.local/share/relith
 daemon: { tcp_host: 127.0.0.1, tcp_port: 9876 }
-mcp:    { enabled: true, transport: stdio }
 indexer: { concurrency: 4, max_file_size: 10485760 }
 watcher: { enabled: true, debounce: 1s }
 search: { max_results: 100, path_boosting: true }
@@ -208,6 +208,10 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full picture. For a paired Pi tok
 ## License
 
 MIT - see [LICENSE](LICENSE).
+
+## Upgrading
+
+Run `relith index` once after upgrading to v0.8. Every file is read again so that line numbers, symbols and import links are rebuilt; saved notes are kept.
 
 ## Contributing
 

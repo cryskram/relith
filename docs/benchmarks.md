@@ -4,10 +4,10 @@ Relith indexes a codebase once, then serves every MCP client from the same
 SQLite (FTS5) index. This document describes how to reproduce indexing
 measurements and reports the numbers seen on the maintainer's machine.
 
-## Published numbers
+## Linux kernel
 
-The [README](../README.md) performance table is measured against the **Linux
-kernel source tree**:
+Measured with v0.7. The graph is built differently since v0.8, so expect the
+graph phase in particular to differ until these numbers are taken again:
 
 | Phase | Time |
 |-------|------|
@@ -16,9 +16,6 @@ kernel source tree**:
 | **Total** | **15m 48s** |
 
 - Corpus: Linux kernel **6.x**, **94,989** files, **~1.7M** chunks
-- Graph build was optimized 21× (24m 12s → 1m 8s) by pre-computing edges into a
-  `graph_edges` table instead of running the reference JOIN per query - see
-  [ARCHITECTURE.md](../ARCHITECTURE.md) for details.
 
 Numbers vary by machine, disk type, and concurrency. Use the script below to
 get measurements for your own hardware.

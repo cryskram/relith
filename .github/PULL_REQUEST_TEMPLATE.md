@@ -13,10 +13,9 @@ Closes #...
 
 ## Testing
 
-- [ ] `make test` passes
 - [ ] `make lint` passes
 - [ ] `make vet` passes
-- [ ] Tests added/updated for this change
+- [ ] Described above how the change was checked
 
 ## Checklist
 

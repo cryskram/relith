@@ -23,6 +23,6 @@ COPY --from=build /out/relithd /usr/local/bin/relithd
 COPY --from=build /out/relithmcp /usr/local/bin/relithmcp
 
 # relithd is the long-running daemon (REST API + graph UI + file watcher).
-# Example: docker run -v "$PWD/.relith":/data -e RELITH_CORE_DATA_DIR=/data relith relithd
+# Example: docker run --entrypoint relithd -v "$PWD/.relith":/data -e RELITH_CORE_DATA_DIR=/data relith
 ENTRYPOINT ["relith"]
 CMD ["--help"]
