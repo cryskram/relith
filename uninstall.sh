@@ -51,8 +51,21 @@ if [ "$found" = 0 ]; then
 	echo "==> No relith binaries found in $INSTALL_DIR"
 fi
 
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/relith"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/relith"
+# Keep in step with internal/config/paths.go.
+case "$(uname -s)" in
+	Darwin)
+		DATA_DIR="$HOME/Library/Application Support/relith"
+		CONFIG_DIR="$DATA_DIR"
+		;;
+	MINGW* | MSYS* | CYGWIN*)
+		DATA_DIR="${LOCALAPPDATA:-$HOME/AppData/Local}/Relith"
+		CONFIG_DIR="${APPDATA:-$HOME/AppData/Roaming}/relith"
+		;;
+	*)
+		DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/relith"
+		CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/relith"
+		;;
+esac
 
 want_data=0
 if [ "$PURGE" = 1 ]; then
