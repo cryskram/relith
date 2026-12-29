@@ -60,12 +60,7 @@ func hasUnaryPrefix(input string, operator byte) bool {
 }
 
 func escapeFTS5Term(term string) string {
-	escaped := strings.NewReplacer(
-		`"`, `""`,
-		`(`, `(`,
-		`)`, `)`,
-	).Replace(term)
-	return `"` + escaped + `"`
+	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
 }
 
 // BuildMatchQuery prepares plain-language input for FTS5. Uppercase boolean
@@ -78,28 +73,27 @@ func BuildMatchQuery(input string) string {
 
 func buildMatchQuery(input string) string {
 	input = strings.TrimSpace(input)
-	if input == "" {
-		return ""
+	if isRawQuery(input) {
+		return strings.TrimSpace(input[len(rawPrefix):])
 	}
-	if strings.HasPrefix(strings.ToLower(input), "fts:") {
-		return strings.TrimSpace(input[4:])
-	}
-
 	if hasFTS5Operators(input) {
 		return input
 	}
+	return plainMatchQuery(input)
+}
 
-	terms := strings.Fields(input)
-	if len(terms) == 0 {
-		return ""
-	}
+const rawPrefix = "fts:"
 
-	// No operators: every term is an FTS5 AND term, prefix-expanded so that
-	// plain words also match longer identifiers (e.g. "sqlite" matches
-	// "sqlite3_init").
+func isRawQuery(input string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(input)), rawPrefix)
+}
+
+// plainMatchQuery requires every word, prefix-expanded so that plain words also
+// match longer identifiers (e.g. "sqlite" matches "sqlite3_init").
+func plainMatchQuery(input string) string {
 	var parts []string
-	for _, t := range terms {
-		parts = append(parts, escapeFTS5Term(t)+"*")
+	for _, term := range strings.Fields(input) {
+		parts = append(parts, escapeFTS5Term(term)+"*")
 	}
 	return strings.Join(parts, " ")
 }

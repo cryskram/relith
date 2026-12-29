@@ -1,15 +1,17 @@
 package reasoning
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
-
-	"log/slog"
 
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/search"
@@ -24,7 +26,7 @@ var stopWords = map[string]bool{
 	"me": true, "everything": true, "leads": true, "behavior": true,
 	"behaviour": true, "to": true, "of": true, "in": true, "on": true,
 	"a": true, "an": true, "is": true, "it": true, "we": true, "you": true,
-	"can": true, "make": true, "please": true, "context": true, "thingy": true,
+	"can": true, "make": true, "please": true, "context": true,
 }
 
 type Engine struct {
@@ -41,15 +43,14 @@ type TraceRequest struct {
 }
 
 type TraceBundle struct {
-	Query         string          `json:"query"`
-	RepoName      string          `json:"repo_name,omitempty"`
-	FocusTerms    []string        `json:"focus_terms,omitempty"`
-	SearchHits    []search.Result `json:"search_hits,omitempty"`
-	Symbols       []SymbolHit     `json:"symbols,omitempty"`
-	References    []RefHit        `json:"references,omitempty"`
-	RelatedFiles  []FileHit       `json:"related_files,omitempty"`
-	RelatedEdges  []EdgeHit       `json:"related_edges,omitempty"`
-	GeneratedNote string          `json:"generated_note,omitempty"`
+	Query        string          `json:"query"`
+	RepoName     string          `json:"repo_name,omitempty"`
+	FocusTerms   []string        `json:"focus_terms,omitempty"`
+	SearchHits   []search.Result `json:"search_hits,omitempty"`
+	Symbols      []SymbolHit     `json:"symbols,omitempty"`
+	References   []RefHit        `json:"references,omitempty"`
+	RelatedFiles []FileHit       `json:"related_files,omitempty"`
+	RelatedEdges []EdgeHit       `json:"related_edges,omitempty"`
 }
 
 type SymbolHit struct {
@@ -95,10 +96,44 @@ type EdgeHit struct {
 }
 
 type docCandidate struct {
-	DocID   int64
-	Score   float64
-	Reasons []string
+	docID   int64
+	score   float64
+	reasons []string
 }
+
+// candidateSet accumulates evidence per document.
+type candidateSet map[int64]*docCandidate
+
+func (s candidateSet) add(docID int64, score float64, reason string) {
+	cand := s[docID]
+	if cand == nil {
+		cand = &docCandidate{docID: docID}
+		s[docID] = cand
+	}
+	cand.score += score
+	if !slices.Contains(cand.reasons, reason) {
+		cand.reasons = append(cand.reasons, reason)
+	}
+}
+
+func (s candidateSet) top(n int) []*docCandidate {
+	ranked := slices.SortedFunc(maps.Values(s), func(a, b *docCandidate) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.docID, b.docID))
+	})
+	return ranked[:min(n, len(ranked))]
+}
+
+const (
+	searchWeight    = 6.0
+	symbolWeight    = 4.5
+	referenceWeight = 2.8
+	edgeWeight      = 0.8
+
+	// rowsPerTerm bounds how many symbols and references one term contributes.
+	rowsPerTerm = 50
+	// neighborsPerFile bounds how many graph edges one matching file contributes.
+	neighborsPerFile = 20
+)
 
 func New(database *sql.DB, logger *slog.Logger, searcher *search.Searcher) *Engine {
 	return &Engine{db: database, queries: db.New(database), search: searcher, log: logger}
@@ -123,245 +158,112 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (TraceBundle, erro
 	}
 	bundle := TraceBundle{Query: q, RepoName: req.RepoName, FocusTerms: focusTerms}
 
-	repos, err := e.queries.ListRepos(ctx)
-	if err != nil {
-		return bundle, fmt.Errorf("list repos: %w", err)
-	}
-	repoByID := make(map[int64]db.Repository, len(repos))
-	repoByName := make(map[string]db.Repository, len(repos))
-	for _, r := range repos {
-		repoByID[r.ID] = r
-		repoByName[r.Name] = r
-	}
-
 	searchHits, err := e.collectSearchHits(ctx, q, focusTerms, maxResults, req.RepoName)
 	if err != nil {
 		return bundle, fmt.Errorf("search: %w", err)
 	}
 	bundle.SearchHits = searchHits
 
-	candidates := map[int64]*docCandidate{}
-	seedRepos := map[int64]bool{}
-	markCandidate := func(docID int64, score float64, reason string) {
-		cand := candidates[docID]
-		if cand == nil {
-			cand = &docCandidate{DocID: docID}
-			candidates[docID] = cand
-		}
-		cand.Score += score
-		cand.Reasons = appendUniqueReason(cand.Reasons, reason)
-	}
-
+	candidates := candidateSet{}
+	shown := map[int64]bool{}
 	for _, h := range searchHits {
-		markCandidate(h.DocumentID, 6.0+h.Score/10.0, "fts match")
+		candidates.add(h.DocumentID, searchWeight+h.Score/10.0, "fts match")
+		shown[h.DocumentID] = true
 	}
 
-	var symbolHits []SymbolHit
-	var refHits []RefHit
 	for _, term := range focusTerms {
-		var symRowsName []db.FindSymbolsByNameRow
-		var symRowsRepo []db.FindSymbolsByRepoRow
-		var refRowsName []db.FindRefsByNameRow
-		var refRowsRepo []db.FindRefsByNameAndRepoRow
-		if req.RepoName != "" {
-			symRowsRepo, err = e.queries.FindSymbolsByRepo(ctx, db.FindSymbolsByRepoParams{
-				Name:    req.RepoName,
-				Column2: sql.NullString{String: term, Valid: true},
-			})
-			if err != nil {
-				return bundle, fmt.Errorf("find symbols: %w", err)
-			}
-			refRowsRepo, err = e.queries.FindRefsByNameAndRepo(ctx, db.FindRefsByNameAndRepoParams{
-				Name:    req.RepoName,
-				Column2: sql.NullString{String: term, Valid: true},
-			})
-			if err != nil {
-				return bundle, fmt.Errorf("find refs: %w", err)
-			}
-		} else {
-			symRowsName, err = e.queries.FindSymbolsByName(ctx, sql.NullString{String: term, Valid: true})
-			if err != nil {
-				return bundle, fmt.Errorf("find symbols: %w", err)
-			}
-			refRowsName, err = e.queries.FindRefsByName(ctx, sql.NullString{String: term, Valid: true})
-			if err != nil {
-				return bundle, fmt.Errorf("find refs: %w", err)
-			}
+		symbols, err := e.queries.FindSymbols(ctx, db.FindSymbolsParams{Prefix: term, RepoName: req.RepoName, MaxResults: rowsPerTerm})
+		if err != nil {
+			return bundle, fmt.Errorf("find symbols: %w", err)
 		}
-
-		for _, row := range symRowsName {
-			symbolHits = append(symbolHits, SymbolHit{
+		for _, row := range symbols {
+			bundle.Symbols = append(bundle.Symbols, SymbolHit{
 				ID: row.ID, DocID: row.DocID, Name: row.Name, Kind: row.Kind,
 				Path: row.Path, RepoName: row.RepoName, Line: row.Line, Col: row.Col,
 				Reason: fmt.Sprintf("symbol prefix %q", term),
 			})
-			markCandidate(row.DocID, 4.5, "symbol match")
-			if repo, ok := repoByName[row.RepoName]; ok {
-				seedRepos[repo.ID] = true
-			}
+			candidates.add(row.DocID, symbolWeight, "symbol match")
 		}
 
-		for _, row := range refRowsName {
-			refHits = append(refHits, RefHit{
+		refs, err := e.queries.FindRefs(ctx, db.FindRefsParams{Prefix: term, RepoName: req.RepoName, MaxResults: rowsPerTerm})
+		if err != nil {
+			return bundle, fmt.Errorf("find refs: %w", err)
+		}
+		for _, row := range refs {
+			bundle.References = append(bundle.References, RefHit{
 				ID: row.ID, DocID: row.DocID, Name: row.Name, Path: row.Path,
 				RepoName: row.RepoName, Line: row.Line, Col: row.Col, Context: row.Context,
 				Reason: fmt.Sprintf("reference prefix %q", term),
 			})
-			markCandidate(row.DocID, 2.8, "reference match")
-			if repo, ok := repoByName[row.RepoName]; ok {
-				seedRepos[repo.ID] = true
-			}
-		}
-		for _, row := range symRowsRepo {
-			symbolHits = append(symbolHits, SymbolHit{
-				ID: row.ID, DocID: row.DocID, Name: row.Name, Kind: row.Kind,
-				Path: row.Path, RepoName: row.RepoName, Line: row.Line, Col: row.Col,
-				Reason: fmt.Sprintf("symbol prefix %q", term),
-			})
-			markCandidate(row.DocID, 4.5, "symbol match")
-			if repo, ok := repoByName[row.RepoName]; ok {
-				seedRepos[repo.ID] = true
-			}
-		}
-		for _, row := range refRowsRepo {
-			refHits = append(refHits, RefHit{
-				ID: row.ID, DocID: row.DocID, Name: row.Name, Path: row.Path,
-				RepoName: row.RepoName, Line: row.Line, Col: row.Col, Context: row.Context,
-				Reason: fmt.Sprintf("reference prefix %q", term),
-			})
-			markCandidate(row.DocID, 2.8, "reference match")
-			if repo, ok := repoByName[row.RepoName]; ok {
-				seedRepos[repo.ID] = true
-			}
+			candidates.add(row.DocID, referenceWeight, "reference match")
 		}
 	}
+	bundle.Symbols = dedupeSymbols(bundle.Symbols)
+	bundle.Symbols = bundle.Symbols[:min(len(bundle.Symbols), maxResults)]
+	bundle.References = dedupeRefs(bundle.References)
+	bundle.References = bundle.References[:min(len(bundle.References), maxResults)]
 
-	if req.RepoName != "" {
-		if repo, ok := repoByName[req.RepoName]; ok {
-			seedRepos[repo.ID] = true
-		}
-	}
-	for docID := range candidates {
-		doc, err := e.queries.GetDocument(ctx, docID)
+	edges := map[[2]int64]EdgeHit{}
+	for _, seed := range candidates.top(maxResults) {
+		neighbors, err := e.queries.GetDocumentNeighbors(ctx, db.GetDocumentNeighborsParams{DocID: seed.docID, MaxResults: neighborsPerFile})
 		if err != nil {
-			continue
+			return bundle, fmt.Errorf("find neighbors: %w", err)
 		}
-		seedRepos[doc.RepoID] = true
-	}
-
-	seedDocs := map[int64]bool{}
-	for docID := range candidates {
-		seedDocs[docID] = true
-	}
-
-	relatedScores := map[int64]*docCandidate{}
-	for docID, cand := range candidates {
-		relatedScores[docID] = &docCandidate{DocID: docID, Score: cand.Score, Reasons: append([]string{}, cand.Reasons...)}
-	}
-
-	relatedEdges := map[string]EdgeHit{}
-	for repoID := range seedRepos {
-		edges, err := e.queries.GetGraphEdges(ctx, db.GetGraphEdgesParams{RepoID: repoID, RepoID_2: repoID, RepoID_3: repoID})
-		if err != nil {
-			continue
-		}
-		for _, edge := range edges {
-			if !seedDocs[edge.SourceID] && !seedDocs[edge.TargetID] {
+		for _, n := range neighbors {
+			key := [2]int64{n.SourceID, n.TargetID}
+			if _, ok := edges[key]; ok {
 				continue
 			}
-			if relatedScores[edge.SourceID] == nil {
-				relatedScores[edge.SourceID] = &docCandidate{DocID: edge.SourceID}
+			edges[key] = EdgeHit{
+				SourceDocID: n.SourceID, TargetDocID: n.TargetID,
+				SourcePath: n.SourcePath, TargetPath: n.TargetPath, Weight: n.Weight,
 			}
-			if relatedScores[edge.TargetID] == nil {
-				relatedScores[edge.TargetID] = &docCandidate{DocID: edge.TargetID}
-			}
-			relatedScores[edge.SourceID].Score += float64(edge.Weight) * 0.8
-			relatedScores[edge.TargetID].Score += float64(edge.Weight) * 0.8
-			relatedScores[edge.SourceID].Reasons = appendUniqueReason(relatedScores[edge.SourceID].Reasons, "graph neighbor")
-			relatedScores[edge.TargetID].Reasons = appendUniqueReason(relatedScores[edge.TargetID].Reasons, "graph neighbor")
-			key := fmt.Sprintf("%d:%d", edge.SourceID, edge.TargetID)
-			relatedEdges[key] = EdgeHit{
-				SourceDocID: edge.SourceID,
-				TargetDocID: edge.TargetID,
-				SourcePath:  edge.SourcePath,
-				TargetPath:  edge.TargetPath,
-				Weight:      edge.Weight,
-			}
+			candidates.add(n.SourceID, float64(n.Weight)*edgeWeight, "graph neighbor")
+			candidates.add(n.TargetID, float64(n.Weight)*edgeWeight, "graph neighbor")
 		}
 	}
-
-	type scoredDoc struct {
-		docID int64
-		score float64
-	}
-	var docOrder []scoredDoc
-	for docID, cand := range relatedScores {
-		docOrder = append(docOrder, scoredDoc{docID: docID, score: cand.Score})
-	}
-	sort.Slice(docOrder, func(i, j int) bool {
-		if docOrder[i].score == docOrder[j].score {
-			return docOrder[i].docID < docOrder[j].docID
-		}
-		return docOrder[i].score > docOrder[j].score
+	bundle.RelatedEdges = slices.SortedFunc(maps.Values(edges), func(a, b EdgeHit) int {
+		return cmp.Or(
+			cmp.Compare(b.Weight, a.Weight),
+			cmp.Compare(a.SourceDocID, b.SourceDocID),
+			cmp.Compare(a.TargetDocID, b.TargetDocID),
+		)
 	})
-	if len(docOrder) > maxResults {
-		docOrder = docOrder[:maxResults]
-	}
+	bundle.RelatedEdges = bundle.RelatedEdges[:min(len(bundle.RelatedEdges), maxResults*2)]
 
-	for _, item := range docOrder {
-		doc, err := e.queries.GetDocument(ctx, item.docID)
+	repos, err := e.queries.ListRepos(ctx)
+	if err != nil {
+		return bundle, fmt.Errorf("list repos: %w", err)
+	}
+	repoNames := make(map[int64]string, len(repos))
+	for _, r := range repos {
+		repoNames[r.ID] = r.Name
+	}
+	for _, cand := range candidates.top(maxResults) {
+		doc, err := e.queries.GetDocument(ctx, cand.docID)
 		if err != nil {
-			continue
+			return bundle, fmt.Errorf("get document: %w", err)
 		}
-		repo := repoByID[doc.RepoID]
-		chunks, err := e.queries.ListChunks(ctx, doc.ID)
-		if err != nil {
-			continue
+		file := FileHit{
+			DocID: doc.ID, RepoName: repoNames[doc.RepoID], Path: doc.Path, Language: doc.Language.String,
+			Score: round2(cand.score), Reason: strings.Join(cand.reasons, ", "),
 		}
-		cand := relatedScores[doc.ID]
-		bundle.RelatedFiles = append(bundle.RelatedFiles, FileHit{
-			DocID: doc.ID, RepoName: repo.Name, Path: doc.Path, Language: doc.Language.String,
-			Score: round2(item.score), Reason: strings.Join(cand.Reasons, ", "),
-			Snippet: pickSnippet(chunks, bundle.FocusTerms),
-		})
-	}
-
-	for edge := range relatedEdges {
-		bundle.RelatedEdges = append(bundle.RelatedEdges, relatedEdges[edge])
-	}
-	sort.Slice(bundle.RelatedEdges, func(i, j int) bool {
-		left, right := bundle.RelatedEdges[i], bundle.RelatedEdges[j]
-		if left.Weight != right.Weight {
-			return left.Weight > right.Weight
+		// Search hits already carry the matching code.
+		if !shown[doc.ID] {
+			chunks, err := e.queries.ListChunks(ctx, doc.ID)
+			if err != nil {
+				return bundle, fmt.Errorf("list chunks: %w", err)
+			}
+			file.Snippet = pickSnippet(chunks, focusTerms)
 		}
-		if left.SourceDocID != right.SourceDocID {
-			return left.SourceDocID < right.SourceDocID
-		}
-		return left.TargetDocID < right.TargetDocID
-	})
-	edgeLimit := min(maxResults*2, 40)
-	if len(bundle.RelatedEdges) > edgeLimit {
-		bundle.RelatedEdges = bundle.RelatedEdges[:edgeLimit]
+		bundle.RelatedFiles = append(bundle.RelatedFiles, file)
 	}
-
-	if len(symbolHits) > maxResults {
-		symbolHits = symbolHits[:maxResults]
-	}
-	if len(refHits) > maxResults {
-		refHits = refHits[:maxResults]
-	}
-	bundle.Symbols = dedupeSymbols(symbolHits)
-	bundle.References = dedupeRefs(refHits)
-	bundle.GeneratedNote = "relith hybrid retrieval: FTS seeds + AST symbols + references + graph rerank"
 	return bundle, nil
 }
 
 func (e *Engine) collectSearchHits(ctx context.Context, query string, terms []string, limit int, repoName string) ([]search.Result, error) {
 	seen := map[int64]search.Result{}
 	add := func(result search.Result, reasonBoost float64) {
-		if repoName != "" && result.RepoName != repoName {
-			return
-		}
 		existing, ok := seen[result.DocumentID]
 		if !ok || result.Score+reasonBoost > existing.Score {
 			result.Score += reasonBoost
@@ -386,7 +288,7 @@ func (e *Engine) collectSearchHits(ctx context.Context, query string, terms []st
 	}
 
 	for _, item := range queries {
-		hits, err := e.search.Search(ctx, item.q, limit)
+		hits, err := e.search.SearchWithFilters(ctx, item.q, limit, search.Filters{RepoName: repoName})
 		if err != nil {
 			return nil, err
 		}
@@ -411,9 +313,14 @@ func (e *Engine) collectSearchHits(ctx context.Context, query string, terms []st
 	return out, nil
 }
 
+// Text renders the bundle for a language model: compact, and without the HTML
+// escaping that would garble code.
 func (b TraceBundle) Text() string {
-	data, _ := json.MarshalIndent(b, "", "  ")
-	return string(data)
+	var sb strings.Builder
+	enc := json.NewEncoder(&sb)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(b)
+	return sb.String()
 }
 
 func extractTerms(q string) []string {
@@ -438,21 +345,6 @@ func extractTerms(q string) []string {
 		terms = terms[:4]
 	}
 	return terms
-}
-
-func appendUniqueReason(existing []string, reasons ...string) []string {
-	seen := map[string]bool{}
-	for _, r := range existing {
-		seen[r] = true
-	}
-	for _, r := range reasons {
-		if r == "" || seen[r] {
-			continue
-		}
-		seen[r] = true
-		existing = append(existing, r)
-	}
-	return existing
 }
 
 func dedupeSymbols(in []SymbolHit) []SymbolHit {
