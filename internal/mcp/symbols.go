@@ -183,6 +183,11 @@ func (s *Server) describeSymbol(ctx context.Context, repo db.Repository, name, k
 	if err := s.writeCalls(ctx, &sb, calls, maxCalls); err != nil {
 		return "", nil, err
 	}
+	links, here, err := s.symbolLinks(ctx, name, defs, shown)
+	if err != nil {
+		return "", nil, err
+	}
+	writeRepoLinks(&sb, links, here, maxRepoLinks)
 	if len(mentions) > 0 {
 		sb.WriteString("\nOther mentions (text matches, such as a function passed as a value, a type or a comment)")
 		best := mentions[:min(len(mentions), maxMentions)]

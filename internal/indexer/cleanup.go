@@ -31,6 +31,7 @@ func deleteDocuments(ctx context.Context, tx *sql.Tx, repoID int64, docIDs []int
 		"chunks WHERE doc_id",
 		"symbols WHERE doc_id",
 		"refs WHERE doc_id",
+		"connections WHERE doc_id",
 	); err != nil {
 		return err
 	}
@@ -67,6 +68,7 @@ func DeleteRepoWithData(ctx context.Context, db *sql.DB, repoID int64) error {
 		"chunks" + ofRepo,
 		"symbols" + ofRepo,
 		"refs" + ofRepo,
+		"connections" + ofRepo,
 		"context_entries WHERE repo_id = ?",
 		"documents WHERE repo_id = ?",
 		"repositories WHERE id = ?",

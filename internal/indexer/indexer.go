@@ -372,6 +372,7 @@ type preparedFile struct {
 	hash    string
 	chunks  []chunker.Chunk
 	refs    []Ref
+	links   []Connection
 	lang    string
 	size    int64
 	modTime time.Time
@@ -430,6 +431,7 @@ func (idx *Indexer) prepareFile(fi FileInfo, existing db.Document, trustMetadata
 	if codeLangs[file.lang] {
 		file.refs = withoutDeclarations(ExtractReferences(content), file.chunks)
 	}
+	file.links = ExtractConnections(fi.RelPath, file.lang, content)
 	return file, nil
 }
 
@@ -500,7 +502,7 @@ func writeDocument(ctx context.Context, tx *sql.Tx, repoID int64, file preparedF
 	return existing.ID, created, nil
 }
 
-// replaceContents stores the chunks, symbols and refs of files, whose documents
+// replaceContents stores the chunks, symbols, refs and connections of files, whose documents
 // are docIDs, in place of those stored before. The chunker counts lines and
 // columns from zero; the database, like editors, counts from one.
 //
@@ -511,7 +513,7 @@ func writeDocument(ctx context.Context, tx *sql.Tx, repoID int64, file preparedF
 // that the full-text index is left alone when a migration has all files re-read.
 func replaceContents(ctx context.Context, tx *sql.Tx, docIDs []int64, files []preparedFile) error {
 	var rechunked []int64
-	var chunks, symbols, refs [][]any
+	var chunks, symbols, refs, links [][]any
 	for i, file := range files {
 		stored, err := db.New(tx).ListChunks(ctx, docIDs[i])
 		if err != nil {
@@ -534,11 +536,14 @@ func replaceContents(ctx context.Context, tx *sql.Tx, docIDs []int64, files []pr
 		for _, r := range file.refs {
 			refs = append(refs, []any{docIDs[i], r.Name, r.Line + 1, r.Col + 1})
 		}
+		for _, c := range file.links {
+			links = append(links, []any{docIDs[i], c.Line + 1, c.Kind, c.Provides, c.Name, c.Method, c.Handler})
+		}
 	}
 	if err := deleteRows(ctx, tx, rechunked, "chunks WHERE doc_id"); err != nil {
 		return err
 	}
-	if err := deleteRows(ctx, tx, docIDs, "symbols WHERE doc_id", "refs WHERE doc_id"); err != nil {
+	if err := deleteRows(ctx, tx, docIDs, "symbols WHERE doc_id", "refs WHERE doc_id", "connections WHERE doc_id"); err != nil {
 		return err
 	}
 	for _, table := range []struct {
@@ -548,6 +553,7 @@ func replaceContents(ctx context.Context, tx *sql.Tx, docIDs []int64, files []pr
 		{"INSERT INTO chunks (doc_id, chunk_index, content, start_line) VALUES ", chunks},
 		{"INSERT INTO symbols (doc_id, name, kind, line, col) VALUES ", symbols},
 		{"INSERT INTO refs (doc_id, name, line, col) VALUES ", refs},
+		{"INSERT INTO connections (doc_id, line, kind, provides, name, method, handler) VALUES ", links},
 	} {
 		if len(table.rows) == 0 {
 			continue

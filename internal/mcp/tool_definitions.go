@@ -28,7 +28,7 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "find_symbol",
-			Description: "Look up a function, method, class, type or constant by name, in all repositories at once: its source, every call with the function it is in, and other mentions, such as a function passed as a value. Use it to see who uses something before you change it. Also lists calls to names from libraries. If no symbol has this name, lists those that start with it. Matches names, not types: calls of another symbol with the same name are listed too.",
+			Description: "Look up a function, method, class, type or constant by name, in all repositories at once: its source, every call with the function it is in, other mentions, such as a function passed as a value, and code in other repositories that calls its HTTP endpoint. Use it to see who uses something before you change it. If no symbol has this name, lists those that start with it. Matches names, not types: calls of another symbol with the same name are listed too.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -58,7 +58,7 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "get_file_outline",
-			Description: "See what a file contains and what it is connected to, without reading it: its symbols with line numbers, the files it uses, the files that use it, with the functions called, and notes about it. Use to decide which lines to read, or what a change to the file may affect.",
+			Description: "See what a file contains and what it is connected to, without reading it: its symbols with line numbers, the files it uses, the files that use it, with the functions called, other repositories that call its HTTP endpoints or that it calls, and notes about it. Use to decide which lines to read, or what a change to the file may affect.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -72,7 +72,7 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "get_overview",
-			Description: "Get to know what is indexed. Without arguments: all repositories. With repo_name: its languages, main directories, most connected files and entry points. With path as well: the contents of that directory.",
+			Description: "Get to know what is indexed. Without arguments: all repositories. With repo_name: its languages, main directories, most connected files, entry points and the repositories it is connected to. With path as well: the contents of that directory.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {

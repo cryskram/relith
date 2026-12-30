@@ -95,6 +95,9 @@ func (s *Server) describeRepo(ctx context.Context, repo db.Repository) (string, 
 		return "", fmt.Errorf("find entry points: %w", err)
 	}
 	writeCounts(&sb, "Entry points, which import others and are imported by none (imports)", entries)
+	if err := s.writeConnectedRepos(ctx, &sb, repo.ID); err != nil {
+		return "", err
+	}
 	return sb.String(), nil
 }
 

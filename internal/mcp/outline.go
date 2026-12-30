@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/cryskram/relith/internal/indexer"
 )
 
 func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any) CallToolResult {
@@ -48,6 +50,11 @@ func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any
 			fmt.Fprintf(&sb, "%s (%s)\n", l.path, l.reason())
 		}
 	}
+	crossLinks, err := indexer.CrossLinks(ctx, s.db)
+	if err != nil {
+		return s.errorContent(err.Error())
+	}
+	writeRepoLinks(&sb, crossLinks, func(e indexer.End) bool { return e.DocID == doc.ID }, limit)
 	return s.textContent(sb.String() + s.notes(ctx, repo.ID, "", doc.ID))
 }
 

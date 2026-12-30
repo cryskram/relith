@@ -141,7 +141,7 @@ const instructions = `Relith searches the code indexed on this machine and keeps
 
 Use it where grep falls short:
 - code in other repositories than the current one: search_code
-- who calls a function, before you change it: find_symbol
+- who calls a function or an endpoint, also from other repositories, before you change it: find_symbol
 - what a file is connected to: get_file_outline
 - why lines changed: get_history
 - what earlier sessions noted: search_code

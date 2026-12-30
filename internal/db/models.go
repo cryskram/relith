@@ -22,6 +22,16 @@ type ChunksFt struct {
 	DocID   string `json:"doc_id"`
 }
 
+type Connection struct {
+	DocID    int64  `json:"doc_id"`
+	Line     int64  `json:"line"`
+	Kind     string `json:"kind"`
+	Provides int64  `json:"provides"`
+	Name     string `json:"name"`
+	Method   string `json:"method"`
+	Handler  string `json:"handler"`
+}
+
 type ContextEntriesFt struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
