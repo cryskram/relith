@@ -66,7 +66,7 @@ indexer's chunking configuration.
 
 ## Retrieval and agent-effectiveness measurements
 
-Index throughput alone does not show whether an agent finds better context. The paired Pi evaluation protocol in [`pi-evaluation.md`](pi-evaluation.md) measures provider-reported tokens/cost, tool-call flow, and answer quality with and without Relith on the same tasks.
+Index throughput alone does not show whether an agent finds better context. The paired Pi evaluation protocol in [`pi-evaluation.md`](pi-evaluation.md) measures provider-reported tokens/cost, tool-call flow, and answer quality with and without Relith on the same tasks. [`claude-evaluation.md`](claude-evaluation.md) does the same for Claude Code with a script, and reports twelve sessions.
 
 ## Notes
 
