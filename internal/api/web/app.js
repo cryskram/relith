@@ -1,784 +1,878 @@
-'use strict'
+import { arrange, CELLS, CHARS, COLUMN, fileAt, HEAD, pieces, position } from './layout.js'
+import { createPainter } from './painter.js'
+import { languageColour, rgb, THEMES } from './themes.js'
 
-const COLOURS = {
-  Go: '#54c1b0', TypeScript: '#6fb7c9', JavaScript: '#efd24a', Python: '#e6bf45', Java: '#e0685a',
-  Rust: '#e8743b', Kotlin: '#b58ad6', Swift: '#f08a5d', C: '#9fb0b5', 'C++': '#83c5d8', 'C#': '#8fc46b',
-  Ruby: '#d9566b', PHP: '#a59ad9', Dart: '#5cc3dd', HTML: '#dd6f62', CSS: '#c98bc0', SCSS: '#d897b9',
-  Vue: '#62c492', Svelte: '#ee7f55', Shell: '#a9c35b', SQL: '#a8a59a', Lua: '#8f9fd0', Markdown: '#dedbd0',
-  JSON: '#cbb98c', YAML: '#df9aa0', TOML: '#bf957a', XML: '#aea3c4',
-}
-const OTHER = '#7d7d7a'
-const WHITE = [1, 1, 1]
-const AMBER = [1, .74, .27]
-
-const MAX_HITS = 200
-const SHOWN_HITS = 50
-const VIEWER_LINES = 3000
-const VIEWER_COLUMNS = 1000
+const DAY = 86400
+const REPLAY = 8000 // milliseconds
+const READING = 9   // pixels per line from which text can be read
+const FLASH = 9000  // milliseconds a changed file glows
 
 const $ = id => document.getElementById(id)
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
+const narrow = matchMedia('(max-width: 800px)')
+const number = new Intl.NumberFormat('en')
+const count = (n, noun, plural = noun + 's') => `${number.format(n)} ${n === 1 ? noun : plural}`
 
 // h builds an element. Text always goes in as text, never as HTML: names, paths
 // and code come from indexed repositories.
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag)
   for (const [key, value] of Object.entries(props)) {
-    if (value === undefined || value === false) continue
-    if (key.startsWith('--')) el.style.setProperty(key, value)
-    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value)
-    else el.setAttribute(key, value === true ? '' : value)
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value)
+    else if (key === 'colour') el.style.background = value
+    else el.setAttribute(key, value)
   }
   el.append(...children.flat())
   return el
 }
 
-async function getJSON(path) {
-  const res = await fetch(path)
-  const body = await res.json()
-  if (!res.ok) throw new Error(body.error || res.statusText)
-  return body
+async function get(path, options) {
+  const res = await fetch(path, options)
+  if (res.ok) return res
+  const body = await res.json().catch(() => ({}))
+  throw new Error(body.error || res.statusText)
 }
+const getJSON = async (path, options) => (await get(path, options)).json()
 
-const number = new Intl.NumberFormat('en')
-const count = (n, noun) => `${number.format(n)} ${noun}${n === 1 ? '' : 's'}`
-
-function size(bytes) {
-  if (bytes < 1e3) return `${bytes} B`
-  if (bytes < 1e6) return `${Math.round(bytes / 1e3)} kB`
-  return `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`
-}
-
-function ago(date) {
-  const minutes = Math.round((Date.now() - new Date(date)) / 60000)
-  if (minutes < 1) return 'just now'
+function ago(seconds) {
+  const age = Math.max(0, Date.now() / 1000 - seconds)
   const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
-  if (minutes < 60) return relative.format(-minutes, 'minute')
-  if (minutes < 1440) return relative.format(-Math.round(minutes / 60), 'hour')
-  return relative.format(-Math.round(minutes / 1440), 'day')
-}
-
-const colourOf = language => COLOURS[language] || OTHER
-const languageName = language => language || 'Other files'
-
-// The address holds what is shown, so back, reload and bookmarks work.
-const state = () => new URLSearchParams(location.hash.slice(1))
-
-function go(params) {
-  location.hash = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()
+  if (age < 60) return 'just now'
+  for (const [unit, length, until] of [['minute', 60, 3600], ['hour', 3600, DAY], ['day', DAY, 45 * DAY], ['month', 30.4 * DAY, 700 * DAY]]) {
+    if (age < until) return relative.format(-Math.round(age / length), unit)
+  }
+  return relative.format(-Math.round(age / 365 / DAY), 'year')
 }
 
 /* Data */
 
-let repos = []        // with files: [path, language, bytes, link][] and index: path to position
-let lastOverview = ''
-let online = true
+let repos = []
+let files = []            // in the order of the wall; file.number is the position
+let byID = new Map()
+let parts = []            // the pieces of all files
+let world = { width: 1, height: 1, columns: 1, band: 1 }
+let connections = new Map() // file id to line to [{ to, line, name, uses }]
+let changedAt = ''        // time of the last answer about changes
 
-async function load() {
+async function fetchWall(ids) {
+  const res = await get('/v1/wall' + (ids ? '?files=' + ids.join() : ''))
+  const buffer = await res.arrayBuffer()
+  const size = new DataView(buffer).getUint32(0, true)
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, size)))
+  let at = 4 + size
+  const list = header.files.map(([id, repo, path, language, lines, times, hash]) => {
+    const length = Math.ceil(lines / 2) * CELLS
+    const file = { id, repo, path, language, lines, times, hash, ink: new Uint8Array(buffer, at, length), flash: 0 }
+    at += length
+    return file
+  })
+  return { repos: header.repos, files: list }
+}
+
+async function loadWall() {
+  const known = byID
+  const first = !known.size
+  const fresh = await fetchWall()
+  remember()
+  repos = fresh.repos.map(repo => ({ ...repo, files: [] }))
+  files = fresh.files
+  files.forEach((file, i) => {
+    file.number = i
+    file.repo = repos[file.repo]
+    file.repo.files.push(file)
+    const old = known.get(file.id)
+    if (!first && old?.hash !== file.hash) file.flash = performance.now()
+    else if (old) file.flash = old.flash
+  })
+  byID = new Map(files.map(file => [file.id, file]))
+  texts.clear()
+  build(first || isHome())
+  countWeeks()
+  connections = new Map()
+  for (const [from, fromLine, to, toLine, name] of await getJSON('/v1/connections')) {
+    connect(from, fromLine, { to, line: toLine, name, uses: true })
+    connect(to, toLine, { to: from, line: fromLine, name, uses: false })
+  }
+}
+
+let shape = 1 // width by height that the wall is arranged for
+
+// build arranges the wall. What was in the middle of the picture stays there.
+function build(home) {
+  const { file, line } = home ? {} : middle
+  shape = Math.max(.4, width / Math.max(1, height))
+  world = arrange(repos, shape)
+  parts = files.flatMap(pieces)
+  painter.build(files, parts, world)
+  drawNames()
+  statesOld = true
+  if (home) camera = everything()
+  const same = file && byID.get(file.id)
+  if (same) {
+    const [x, y] = position(same, line)
+    camera = { ...camera, x: x + middle.dx, y: y + middle.dy }
+    flight = null
+  }
+}
+
+// remember notes which line is in the middle, before files get new places.
+let middle = {}
+function remember() {
+  const { file, line = 0 } = fileAt(repos, camera.x, camera.y, world.band)
+  middle = {}
+  if (!file) return
+  const [x, y] = position(file, line)
+  middle = { file, line, dx: camera.x - x, dy: camera.y - y }
+}
+
+function connect(id, line, link) {
+  if (!connections.has(id)) connections.set(id, new Map())
+  const lines = connections.get(id)
+  if (!lines.has(line)) lines.set(line, [])
+  lines.get(line).push(link)
+}
+
+// refresh replaces files that changed. It says whether they fit their places.
+async function refresh(ids) {
+  const fresh = (await fetchWall(ids)).files
+  const changed = []
+  for (const { id, lines, times, hash, ink } of fresh) {
+    const file = byID.get(id)
+    if (lines + HEAD > file.room) return false
+    Object.assign(file, { lines, times, hash, ink: ink.slice(), flash: performance.now() })
+    texts.delete(file)
+    changed.push(file)
+  }
+  parts = files.flatMap(pieces)
+  painter.redraw(changed, parts)
+  countWeeks()
+  return true
+}
+
+// watch asks what the index has learned since the last time.
+async function watch() {
   try {
-    const res = await fetch('/v1/overview')
-    if (!res.ok) throw new Error(res.statusText)
-    const body = await res.text()
-    if (body !== lastOverview) {
-      const files = await getJSON('/v1/files')
-      lastOverview = body
-      repos = JSON.parse(body).map(repo => {
-        const own = files[repo.id] || []
-        return { ...repo, files: own, index: new Map(own.map((f, i) => [f[0], i])), bytes: own.reduce((sum, f) => sum + f[2], 0) }
-      }).sort((a, b) => b.files.length - a.files.length)
-      drawKey()
-      arrange()
-      render()
+    const news = await getJSON('/v1/changes?since=' + encodeURIComponent(changedAt))
+    const changed = news.new.filter(([id, hash]) => byID.get(id)?.hash !== hash).map(([id]) => id)
+    const same = news.files === files.length && news.repos === repos.length && changed.every(id => byID.has(id))
+    if (!same || changed.length > 200 || (changed.length && !await refresh(changed))) {
+      await loadWall()
+      render(false)
     }
-    online = true
+    changedAt = news.time
+    if (changed.length || !same) announce()
+    say(files.length ? '' : empty())
   } catch {
-    online = false
+    say('Relith does not answer. This page goes on when it runs again.')
   }
-  drawStatus()
+  setTimeout(watch, document.hidden ? 15000 : 1500)
 }
 
-/* Field: one point per file, one cloud per repository */
+const say = (...content) => $('message').replaceChildren(...content.flat())
+const empty = () => ['Nothing is indexed yet. Add a repository in a terminal, and it appears here.', h('code', {}, 'relith repo add ~/path/to/repository')]
 
-let points = []        // { repo, i, x, y, z, state }, in drawing order
-let clouds = []        // { repo, x, y, z, r, first }
-let extent = 1         // radius of everything
-let hover = null       // a point
-let litLanguage = ''
-let matches = null     // Map of repository id to Set of paths, while searching
-let traces = null      // { repo, from, uses, usedBy }
+// announce shows the file that changed last, and goes there when following.
+function announce() {
+  const file = files.reduce((a, b) => (b.flash > (a?.flash || 0) ? b : a), null)
+  wake()
+  if (!file) return
+  $('latest').hidden = false
+  // The text runs from right to left so that the start of a long path is cut.
+  $('latest').replaceChildren(h('bdi', {}, `${file.repo.name}/${file.path} changed`))
+  $('latest').onclick = () => go({ repo: file.repo.id, file: file.path })
+  if (following) go({ repo: file.repo.id, file: file.path })
+}
 
-const PITCH = .62
-const camera = { yaw: .5, pitch: PITCH, distance: 1, x: 0, y: 0, z: 0, shift: 0 } // shift moves the picture up
-const FOCAL = 1.7
-let drifting = !calm.matches // a slow turn, until someone takes over
+/* Colours */
+
+let theme
+const mix = (a, b, t) => `rgb(${rgb(a).map((v, i) => Math.round((v + (rgb(b)[i] - v) * t) * 255)).join()})`
+function ageColour(newness) {
+  const t = Math.min(.9999, Math.max(0, newness)) * 4
+  return mix(theme.age[Math.floor(t)], theme.age[Math.floor(t) + 1], t % 1)
+}
+
+function setTheme(name) {
+  theme = THEMES[name]
+  for (const key of ['paper', 'raised', 'line', 'ink', 'dim', 'accent']) document.documentElement.style.setProperty('--' + key, theme[key])
+  for (const button of $('themes').children) button.setAttribute('aria-pressed', button.title === name)
+  painter.setTheme(theme)
+  try { localStorage.setItem('theme', name) } catch { /* storage may be off */ }
+  drawWeeks()
+  wake()
+}
+
+/* Time */
+
+let now = null    // the time shown, null for the present
+let replaying = 0 // when it began
+let oldest = 0
+let weeks = []
+const present = () => Date.now() / 1000
+
+function lastChange(file) {
+  if (now === null) return file.times[0]
+  let low = 0
+  let high = file.times.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (file.times[middle] <= now) high = middle
+    else low = middle + 1
+  }
+  return file.times[low]
+}
+
+const newness = (age, span) => (1 + Math.max(0, age) / span) ** -.62
+
+function stateOf(file) {
+  const changed = lastChange(file)
+  if (changed === undefined) return [0, 0, 0, 0]
+  const age = (now ?? present()) - changed
+  const flash = replaying ? Math.max(0, 1 - age / (9 * DAY)) * .7 : file.flash ? Math.max(0, 1 - (performance.now() - file.flash) / FLASH) : 0
+  return [newness(age, (replaying ? 26 : 16) * DAY), 1, flash, found.has(file) ? 1 : 0]
+}
+
+function countWeeks() {
+  const all = files.flatMap(file => file.times).sort((a, b) => a - b)
+  // A few strange dates must not stretch the whole axis.
+  oldest = Math.max((all[Math.floor(all.length * .004)] ?? present()) - 10 * DAY, present() - 6 * 365 * DAY)
+  weeks = new Array(Math.max(40, Math.floor((innerWidth - 48) / 5))).fill(0)
+  for (const time of all) {
+    const at = Math.min(weeks.length - 1, Math.floor((time - oldest) / (present() - oldest) * weeks.length))
+    if (at >= 0) weeks[at]++
+  }
+  drawWeeks()
+}
+
+function drawWeeks() {
+  const canvas = $('weeks')
+  const [w, tall] = [canvas.clientWidth, canvas.clientHeight]
+  canvas.width = w * density
+  canvas.height = tall * density
+  const c = canvas.getContext('2d')
+  c.scale(density, density)
+  const span = present() - oldest
+  const shown = now === null ? 1 : (now - oldest) / span
+  const most = Math.max(1, ...weeks)
+  const step = (w - 48) / Math.max(1, weeks.length)
+  weeks.forEach((n, i) => {
+    const at = (i + .5) / weeks.length
+    const tallness = 1 + Math.sqrt(n / most) * 36
+    c.fillStyle = at <= shown ? ageColour(.12 + newness((shown - at) * span, 60 * DAY)) : theme.raised
+    c.fillRect(24 + i * step, 44 - tallness, Math.max(1, step - 1.2), tallness)
+  })
+  const x = 24 + shown * (w - 48)
+  c.fillStyle = theme.ink
+  c.fillRect(x - 1, 2, 2, 44)
+  $('time').value = shown * 1000
+  $('date').textContent = now === null ? 'Now' : new Date(now * 1000).toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric' })
+  $('date').style.transform = `translateX(${Math.min(w - 24 - $('date').offsetWidth, Math.max(90, x - $('date').offsetWidth / 2))}px)`
+}
+
+function setTime(share) {
+  now = share >= 1 ? null : oldest + share * (present() - oldest)
+  drawWeeks()
+  statesOld = true
+  wake()
+}
+
+function replay() {
+  replaying = performance.now()
+  wake()
+}
+function endReplay() {
+  if (!replaying) return
+  replaying = 0
+  setTime(1)
+}
+
+/* Camera */
+
+let width = 1
+let height = 1
+let density = 1
+let camera = { x: 0, y: 0, zoom: 1 } // the middle of the picture and pixels per line
 let flight = null
-let frameRequested = false
+const covered = () => ($('panel').hidden || narrow.matches ? 0 : $('panel').offsetWidth)
 
-// hash gives a stable pseudo-random generator per text, so that a file keeps
-// its place in the field.
-function hash(text) {
-  let state = 2166136261
-  for (let i = 0; i < text.length; i++) state = Math.imul(state ^ text.charCodeAt(i), 16777619)
-  return () => {
-    state = Math.imul(state ^ (state >>> 15), 2246822507) + 0x9e3779b9 | 0
-    return ((state ^ (state >>> 13)) >>> 0) / 4294967296
-  }
+// showing returns the camera that shows a rectangle of the wall beside the panel.
+function showing(x, y, w, h, most = 40) {
+  const zoom = Math.min(most, Math.max(.0001, (width - covered() - 48) / w), (height - 24) / h)
+  return { x: x + w / 2 + covered() / 2 / zoom, y: y + h / 2, zoom }
 }
+const everything = () => showing(0, 0, world.width, world.height)
+const isHome = () => Math.abs(camera.zoom / everything().zoom - 1) < .03
+const screen = (x, y) => [(x - camera.x) * camera.zoom + width / 2, (y - camera.y) * camera.zoom + height / 2]
+const point = (x, y) => [camera.x + (x - width / 2) / camera.zoom, camera.y + (y - height / 2) / camera.zoom]
 
-function direction(text) {
-  const random = hash(text)
-  const y = random() * 2 - 1
-  const angle = random() * Math.PI * 2
-  const flat = Math.sqrt(1 - y * y)
-  return [Math.cos(angle) * flat, y * .6, Math.sin(angle) * flat]
-}
-
-const parentOf = path => path.slice(0, Math.max(0, path.lastIndexOf('/'), path.lastIndexOf('\\')))
-
-// place spreads the files of one repository around their folders, and folders
-// around their parents.
-function place(repo) {
-  const entries = new Map() // folder to how many files and folders it holds
-  const known = new Set()
-  for (const [path] of repo.files) {
-    for (let at = path; at && !known.has(at); at = parentOf(at)) {
-      known.add(at)
-      entries.set(parentOf(at), (entries.get(parentOf(at)) || 0) + 1)
-    }
-  }
-  const folders = new Map([['', { at: [0, 0, 0], reach: 1 }]])
-  const folderAt = path => {
-    if (!folders.has(path)) {
-      const parent = folderAt(parentOf(path))
-      // A folder that is all its parent holds, as in src/main/java, is no step.
-      const step = direction(repo.name + path)
-      folders.set(path, entries.get(parentOf(path)) === 1 ? parent
-        : { at: parent.at.map((v, k) => v + step[k] * parent.reach * .62), reach: parent.reach * .62 })
-    }
-    return folders.get(path)
-  }
-  return repo.files.map(([path]) => {
-    const { at, reach } = folderAt(parentOf(path))
-    const away = direction(path)
-    const spread = (.1 + .5 * hash(path + repo.name)()) * (reach + .12)
-    return at.map((v, k) => v + away[k] * spread)
-  })
-}
-
-// arrange puts clouds side by side on a plane, large ones in the middle, and
-// files that share folders near each other within their cloud.
-function arrange() {
-  clouds = []
-  points = []
-  for (const repo of repos) {
-    const r = 4 * Math.sqrt(repo.files.length + 6)
-    let x = 0
-    let z = 0
-    for (let step = 0; clouds.some(c => Math.hypot(c.x - x, c.z - z) < c.r + r + 14); step++) {
-      const reach = 3.2 * Math.sqrt(step)
-      x = Math.cos(step * 2.39996) * reach
-      z = Math.sin(step * 2.39996) * reach
-    }
-    const cloud = { repo, x, y: direction(repo.name)[1] * 60, z, r, first: points.length }
-    clouds.push(cloud)
-    repo.cloud = cloud
-    const own = place(repo)
-    // Centre the cloud and scale it so that all but stray files fill it.
-    const centre = [0, 1, 2].map(k => own.reduce((sum, p) => sum + p[k], 0) / (own.length || 1))
-    const reaches = own.map(p => Math.hypot(...p.map((v, k) => v - centre[k]))).sort((a, b) => a - b)
-    const usual = reaches[Math.floor(reaches.length * .96)] || 1
-    own.forEach((p, i) => {
-      const from = p.map((v, k) => (v - centre[k]) / usual)
-      const scale = r / Math.max(1, Math.hypot(...from))
-      points.push({ repo, i, x: cloud.x + from[0] * scale, y: cloud.y + from[1] * scale, z: cloud.z + from[2] * scale })
-    })
-  }
-  extent = Math.max(60, ...clouds.map(c => Math.hypot(c.x, c.z) + c.r))
-  $('labels').replaceChildren(...clouds.map(cloud => {
-    cloud.label = h('button', { type: 'button', tabindex: '-1', class: cloud.repo.status === 'failed' && 'failed', onclick: () => go({ repo: cloud.repo.id }) }, cloud.repo.name)
-    return cloud.label
-  }))
-  for (const cloud of clouds) cloud.width = cloud.label.offsetWidth
-  upload()
-}
-
-/* Drawing, on the graphics card */
-
-const gl = $('field').getContext('webgl', { antialias: true, alpha: false })
-const buffers = {}
-let programs
-
-const PROJECT = `
-  uniform vec4 turn; uniform vec3 target; uniform vec2 lens; uniform float distance; uniform float shift;
-  vec4 project(vec3 at) {
-    vec3 p = at - target;
-    vec2 a = vec2(p.x * turn.x - p.z * turn.y, p.x * turn.y + p.z * turn.x);
-    float depth = a.y * turn.z - p.y * turn.w + distance;
-    return vec4(a.x * lens.x, (p.y * turn.z + a.y * turn.w) * lens.y + shift * depth, depth * .5, depth);
-  }`
-
-function program(vertex, fragment) {
-  const made = gl.createProgram()
-  for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, 'precision mediump float;' + fragment]]) {
-    const shader = gl.createShader(type)
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    gl.attachShader(made, shader)
-  }
-  gl.linkProgram(made)
-  if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(made))
-  return made
-}
-
-function setUp() {
-  programs = {
-    points: program(`attribute vec3 at; attribute vec4 colour; attribute float size; uniform float scale; varying vec4 shade;
-      ${PROJECT}
-      void main() {
-        gl_Position = project(at);
-        gl_PointSize = clamp(size * scale / gl_Position.w, scale * .0017, scale * .014);
-        shade = colour;
-      }`, `varying vec4 shade;
-      void main() {
-        float edge = 1. - smoothstep(.36, .5, distance(gl_PointCoord, vec2(.5)));
-        gl_FragColor = vec4(shade.rgb, shade.a * edge);
-      }`),
-    lines: program(`attribute vec3 at; attribute vec4 colour; varying vec4 shade; ${PROJECT}
-      void main() { gl_Position = project(at); shade = colour; }`, 'varying vec4 shade; void main() { gl_FragColor = shade; }'),
-  }
-  for (const name of ['points', 'threads', 'traces']) buffers[name] = { data: gl.createBuffer(), count: 0 }
-  gl.enable(gl.BLEND)
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-}
-
-function fillBuffer(name, values) {
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffers[name].data)
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(values), gl.DYNAMIC_DRAW)
-  buffers[name].count = values.length / 8
-}
-
-const rgb = Object.fromEntries([...Object.entries(COLOURS), ['', OTHER]].map(([name, hex]) =>
-  [name, [1, 3, 5].map(k => parseInt(hex.slice(k, k + 2), 16) / 255)]))
-
-function isLit(point) {
-  const [path, language] = point.repo.files[point.i]
-  if (matches) return Boolean(matches.get(point.repo.id)?.has(path))
-  if (litLanguage) return language === litLanguage
-  if (traces) return point.repo === traces.repo && (path === traces.from || traces.uses.has(path) || traces.usedBy.has(path))
-  const chosen = state().get('repo')
-  return !chosen || String(point.repo.id) === chosen
-}
-
-// upload sends what is lit, and how, to the graphics card. Every vertex is
-// position, colour with opacity, and size.
-function upload() {
-  if (!gl) return
-  const special = Boolean(matches || litLanguage || traces)
-  const dots = []
-  const threads = []
-  for (const point of points) {
-    point.lit = isLit(point)
-    const [path, language, bytes] = point.repo.files[point.i]
-    const selected = traces && point.repo === traces.repo && path === traces.from
-    const colour = selected ? WHITE : rgb[language] || rgb['']
-    const size = (selected ? 2.5 : 1) * (1.5 + Math.min(2.2, Math.log10(bytes + 1) * .42)) * (special && point.lit ? 1.7 : 1)
-    dots.push(point.x, point.y, point.z, ...colour, point.lit ? 1 : .16, size)
-  }
-  for (const point of points) {
-    const link = point.repo.files[point.i][3]
-    const target = link >= 0 && points[point.repo.cloud.first + link]
-    if (!target || (special && !(point.lit && target.lit))) continue
-    const colour = rgb[point.repo.files[point.i][1]] || rgb['']
-    const opacity = point.lit ? .2 : .035
-    threads.push(point.x, point.y, point.z, ...colour, opacity, 0, target.x, target.y, target.z, ...colour, opacity, 0)
-  }
-  const bright = []
-  if (traces) {
-    const pointAt = path => points[traces.repo.cloud.first + traces.repo.index.get(path)]
-    const from = pointAt(traces.from)
-    for (const [paths, colour] of [[traces.usedBy, AMBER], [traces.uses, WHITE]]) {
-      for (const path of paths) {
-        const to = pointAt(path)
-        if (from && to) bright.push(from.x, from.y, from.z, ...colour, .85, 0, to.x, to.y, to.z, ...colour, .3, 0)
-      }
-    }
-  }
-  fillBuffer('points', dots)
-  fillBuffer('threads', threads)
-  fillBuffer('traces', bright)
-  redraw()
-}
-
-function lens() {
-  const { clientWidth: width, clientHeight: height } = $('field')
-  const short = Math.min(width, height)
-  return { width, height, covered: matchMedia('(max-width: 900px)').matches ? 0 : $('key').offsetHeight + $('status').offsetHeight, x: FOCAL * short / width, y: FOCAL * short / height, short }
-}
-
-// project is the same calculation as in the shader, for labels and pointing.
-function project(at, view) {
-  const [cy, sy, cp, sp] = [Math.cos(camera.yaw), Math.sin(camera.yaw), Math.cos(camera.pitch), Math.sin(camera.pitch)]
-  const x = at.x - camera.x
-  const y = at.y - camera.y
-  const z = at.z - camera.z
-  const across = x * cy - z * sy
-  const away = x * sy + z * cy
-  const depth = away * cp - y * sp + camera.distance
-  return {
-    x: (1 + across * view.x / depth) * view.width / 2,
-    y: (1 - camera.shift - (y * cp + away * sp) * view.y / depth) * view.height / 2,
-    depth,
-  }
-}
-
-function drawBuffer(name, kind, mode) {
-  const { data, count } = buffers[name]
-  if (!count) return
-  const used = programs[kind]
-  gl.useProgram(used)
-  gl.bindBuffer(gl.ARRAY_BUFFER, data)
-  for (const [attribute, length, offset] of [['at', 3, 0], ['colour', 4, 3], ['size', 1, 7]]) {
-    const place = gl.getAttribLocation(used, attribute)
-    if (place < 0) continue
-    gl.enableVertexAttribArray(place)
-    gl.vertexAttribPointer(place, length, gl.FLOAT, false, 32, offset * 4)
-  }
-  const view = lens()
-  const uniform = key => gl.getUniformLocation(used, key)
-  gl.uniform4f(uniform('turn'), Math.cos(camera.yaw), Math.sin(camera.yaw), Math.cos(camera.pitch), Math.sin(camera.pitch))
-  gl.uniform3f(uniform('target'), camera.x, camera.y, camera.z)
-  gl.uniform2f(uniform('lens'), view.x, view.y)
-  gl.uniform1f(uniform('distance'), camera.distance)
-  gl.uniform1f(uniform('shift'), camera.shift)
-  if (kind === 'points') gl.uniform1f(uniform('scale'), view.short * devicePixelRatio)
-  gl.drawArrays(mode, 0, count)
-}
-
-function redraw() {
-  if (frameRequested || !gl) return
-  frameRequested = true
-  requestAnimationFrame(now => {
-    frameRequested = false
-    if (flight) fly(now)
-    else if (drifting) camera.yaw += .0006
-    gl.viewport(0, 0, $('field').width, $('field').height)
-    gl.clearColor(0, 0, 0, 1)
-    gl.clear(gl.COLOR_BUFFER_BIT)
-    drawBuffer('threads', 'lines', gl.LINES)
-    drawBuffer('traces', 'lines', gl.LINES)
-    drawBuffer('points', 'points', gl.POINTS)
-    placeLabels()
-    if (flight || (drifting && !document.hidden)) redraw()
-  })
-}
-
-// placeLabels names clouds from the most to the least important and leaves out
-// names that would cover one already shown.
-function placeLabels() {
-  const view = lens()
-  const chosen = state().get('repo')
-  const taken = []
-  const rank = cloud => (String(cloud.repo.id) === chosen ? Infinity : cloud === hover?.repo.cloud ? 1e9 : cloud.r)
-  for (const cloud of [...clouds].sort((a, b) => rank(b) - rank(a))) {
-    const top = project({ x: cloud.x, y: cloud.y + cloud.r * .62, z: cloud.z }, view)
-    const box = { x: top.x - cloud.width / 2, y: top.y - 20, w: cloud.width, h: 20 }
-    const hidden = top.depth < 10 || box.x < 0 || box.x + box.w > view.width || box.y < 0 || box.y > view.height - 20 ||
-      taken.some(t => box.x < t.x + t.w + 4 && t.x < box.x + box.w + 4 && box.y < t.y + t.h && t.y < box.y + box.h)
-    cloud.label.hidden = hidden
-    if (hidden) continue
-    taken.push(box)
-    cloud.label.style.transform = `translate(${Math.round(box.x)}px, ${Math.round(box.y)}px)`
-    cloud.label.classList.toggle('faint', Boolean(chosen) && String(cloud.repo.id) !== chosen)
-    if (String(cloud.repo.id) === chosen) cloud.label.setAttribute('aria-current', 'true')
-    else cloud.label.removeAttribute('aria-current')
-  }
-}
-
-/* Moving around */
-
+// flyTo moves out, across and in again on the path that feels shortest
+// (van Wijk and Nuij, "Smooth and efficient zooming and panning").
 function flyTo(goal) {
-  if (calm.matches) { Object.assign(camera, goal); redraw(); return }
-  flight = { from: { ...camera }, goal, start: performance.now() }
-  redraw()
-}
-
-function fly(now) {
-  const t = Math.min(1, Math.max(0, (now - flight.start) / 900))
-  const eased = t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2
-  for (const key of Object.keys(flight.goal)) camera[key] = flight.from[key] + (flight.goal[key] - flight.from[key]) * eased
-  if (t === 1) flight = null
-}
-
-// everything finds the closest view that shows the whole plane, whichever way
-// it is turned, above the language key.
-function everything() {
-  const view = lens()
-  const [cp, sp] = [Math.cos(PITCH), Math.sin(PITCH)]
-  const top = 44 // room for the names of the farthest clouds
-  let distance = extent * .9
-  let far, near
-  for (;; distance *= 1.02) {
-    if (distance <= extent * cp) continue
-    far = extent * sp * view.y / (distance + extent * cp)
-    near = -extent * sp * view.y / (distance - extent * cp)
-    const wide = extent * view.x / Math.sqrt(distance ** 2 - (extent * cp) ** 2)
-    if (wide < .96 && (far - near) * view.height / 2 < view.height - top - view.covered) break
-  }
-  const middle = (view.covered - top) / view.height
-  return { x: 0, y: 0, z: 0, pitch: PITCH, distance, shift: middle - (far + near) / 2 }
-}
-
-let shownPlace = null
-
-function visit(repo) {
-  const place = repo ? repo.id : 'all'
-  if (place === shownPlace) return
-  shownPlace = place
-  if (repo) drifting = false
-  flyTo(repo ? { x: repo.cloud.x, y: repo.cloud.y, z: repo.cloud.z, distance: Math.max(repo.cloud.r * 2.9, 60), shift: lens().covered / lens().height } : everything())
-}
-
-function nearest(event) {
-  const box = $('field').getBoundingClientRect()
-  const view = lens()
-  const [x, y] = [event.clientX - box.left, event.clientY - box.top]
-  let best = null
-  let closest = 11
-  for (const point of points) {
-    const at = project(point, view)
-    if (at.depth < 1) continue
-    const away = Math.hypot(at.x - x, at.y - y) + (point.lit ? 0 : 5)
-    if (away < closest) { closest = away; best = point }
-  }
-  return best
-}
-
-const pointers = new Map()
-let travelled = 0
-
-$('field').addEventListener('pointerdown', event => {
-  drifting = false
-  flight = null
-  travelled = 0
-  pointers.set(event.pointerId, event)
-  $('field').setPointerCapture(event.pointerId)
-})
-$('field').addEventListener('pointermove', event => {
-  const before = pointers.get(event.pointerId)
-  if (!before) {
-    const found = nearest(event)
-    if (found !== hover) { hover = found; $('field').classList.toggle('pointing', Boolean(found)); drawStatus(); redraw() }
+  if (calm.matches) {
+    camera = goal
+    wake()
     return
   }
-  const [dx, dy] = [event.clientX - before.clientX, event.clientY - before.clientY]
-  travelled += Math.abs(dx) + Math.abs(dy)
-  if (pointers.size === 2) {
-    const other = [...pointers.values()].find(p => p.pointerId !== event.pointerId)
-    const apart = p => Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY)
-    zoom(apart(before) / Math.max(1, apart(event)))
+  const from = { ...camera }
+  const [w0, w1] = [width / from.zoom, width / goal.zoom]
+  const [dx, dy] = [goal.x - from.x, goal.y - from.y]
+  const away = Math.hypot(dx, dy)
+  const bend = 1.35
+  let length, at // at gives the share of the way and the width of the view
+  if (away < w0 * 1e-4) {
+    length = Math.abs(Math.log(w1 / w0)) / bend
+    at = s => [s / (length || 1), w0 * Math.exp((w1 < w0 ? -1 : 1) * bend * s)]
   } else {
-    camera.yaw -= dx * .005
-    camera.pitch = Math.min(1.5, Math.max(-.2, camera.pitch + dy * .005))
+    const b0 = (w1 ** 2 - w0 ** 2 + bend ** 4 * away ** 2) / (2 * w0 * bend ** 2 * away)
+    const b1 = (w1 ** 2 - w0 ** 2 - bend ** 4 * away ** 2) / (2 * w1 * bend ** 2 * away)
+    const [r0, r1] = [Math.asinh(-b0), Math.asinh(-b1)]
+    length = (r1 - r0) / bend
+    at = s => [
+      w0 / bend ** 2 * (Math.cosh(r0) * Math.tanh(bend * s + r0) - Math.sinh(r0)) / away,
+      w0 * Math.cosh(r0) / Math.cosh(bend * s + r0),
+    ]
   }
-  pointers.set(event.pointerId, event)
-  redraw()
-})
-for (const type of ['pointerup', 'pointercancel']) {
-  $('field').addEventListener(type, event => {
-    pointers.delete(event.pointerId)
-    if (type === 'pointercancel' || travelled > 5) return
-    const point = nearest(event)
-    if (point) go({ repo: point.repo.id, file: point.repo.files[point.i][0] })
-  })
+  flight = {
+    start: performance.now(),
+    time: Math.min(2400, Math.max(400, length * 420)),
+    step(t) {
+      const eased = t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2
+      const [share, view] = at(eased * length)
+      camera = t === 1 ? goal : { x: from.x + dx * share, y: from.y + dy * share, zoom: width / view }
+    },
+  }
+  wake()
 }
-$('field').addEventListener('pointerleave', () => { hover = null; drawStatus() })
-$('field').addEventListener('wheel', event => {
-  event.preventDefault()
-  drifting = false
+
+function zoomBy(factor, x = width / 2, y = height / 2) {
+  const [wx, wy] = point(x, y)
+  const zoom = Math.max(everything().zoom * .8, Math.min(34, camera.zoom * factor))
+  camera = { x: wx - (x - width / 2) / zoom, y: wy - (y - height / 2) / zoom, zoom }
   flight = null
-  zoom(Math.exp(event.deltaY * (event.deltaMode ? .03 : .0012)))
-}, { passive: false })
-
-function zoom(factor) {
-  camera.distance = Math.min(extent * 4, Math.max(20, camera.distance * factor))
-  redraw()
+  wake()
 }
 
-new ResizeObserver(() => {
-  $('field').width = $('field').clientWidth * devicePixelRatio
-  $('field').height = $('field').clientHeight * devicePixelRatio
-  if (shownPlace === 'all' && !flight) Object.assign(camera, everything())
-  redraw()
-}).observe($('field'))
-document.addEventListener('visibilitychange', redraw)
-$('field').addEventListener('webglcontextlost', event => event.preventDefault())
-$('field').addEventListener('webglcontextrestored', () => { setUp(); upload() })
-if (gl) setUp()
+let marked = null // { file, line }, the line someone went to, counted from 1
 
-function drawStatus() {
-  const status = $('status')
-  status.className = online ? '' : 'warn'
-  if (!online) {
-    status.textContent = 'Relith is not responding. Start it with relith serve; this page reconnects by itself.'
-  } else if (!gl) {
-    status.textContent = 'This browser has no 3D graphics (WebGL), so only the list is shown.'
-  } else if (hover) {
-    const { repo } = hover
-    const [path, language, bytes] = repo.files[hover.i]
-    status.textContent = `${repo.name}: ${path} (${language || 'other'}, ${size(bytes)})`
-  } else {
-    const files = repos.reduce((sum, r) => sum + r.files.length, 0)
-    const bytes = repos.reduce((sum, r) => sum + r.bytes, 0)
-    status.textContent = repos.length ? `${count(files, 'file')}, ${size(bytes)} in ${count(repos.length, 'repository').replace('repositorys', 'repositories')}. Each point is a file. Drag to turn, scroll to zoom.` : ''
+function showLine(file, line) {
+  marked = { file, line }
+  const [x, y] = position(file, line ? HEAD + line - 1 : HEAD + Math.min(file.lines, 18))
+  const zoom = Math.min(21, (width - covered()) / COLUMN * (narrow.matches ? .97 : .7))
+  flyTo({ x: x + COLUMN / 2 + covered() / 2 / zoom, y, zoom })
+}
+function showRepo(repo) {
+  const goal = showing(repo.column * COLUMN, repo.y - world.band, repo.columns * COLUMN, repo.height + world.band, 14)
+  const half = (height / 2 - 12) / goal.zoom
+  if (world.height > 2 * half) goal.y = Math.max(half, Math.min(world.height - half, goal.y)) // no empty space around the wall
+  flyTo(goal)
+}
+
+/* Drawing */
+
+let painter
+let frame = 0
+let statesOld = true
+let statesAt = 0
+let searching = 0
+const ink = $('text').getContext('2d')
+const setFont = (weight, px) => { ink.font = `${weight} ${px}px "Martian Mono"`; ink.fontStretch = 'condensed' }
+
+function wake() {
+  if (!frame) frame = requestAnimationFrame(draw)
+}
+
+function draw(time) {
+  frame = 0
+  if (replaying) {
+    const t = Math.min(1, Math.max(0, (time - replaying) / REPLAY))
+    if (t === 1) endReplay()
+    else setTime(Math.min(.9999, 1 - (1 - t) ** 1.5))
   }
+  if (flight) {
+    const t = Math.min(1, Math.max(0, (time - flight.start) / flight.time))
+    flight.step(t)
+    if (t === 1) flight = null
+  }
+  const goal = query.length > 1 ? 1 : 0
+  searching = Math.abs(goal - searching) < .01 || calm.matches ? goal : searching + (goal - searching) * .15
+  const flashing = files.some(file => file.flash && time - file.flash < FLASH + 200)
+  if (statesOld || (flashing && time - statesAt > 60)) {
+    painter.setStates(files, stateOf)
+    statesOld = false
+    statesAt = time
+  }
+  const reading = Math.max(0, Math.min(1, (camera.zoom - 5) / (READING - 5)))
+  painter.draw(camera, width, height, searching, reading)
+  ink.setTransform(density, 0, 0, density, 0, 0)
+  ink.clearRect(0, 0, width, height)
+  tags = []
+  if (reading) drawText(reading)
+  if (hits.length && reading < 1) drawHits(1 - reading)
+  placeNames()
+  if (replaying || flight || flashing || searching !== goal) wake()
 }
 
-function drawKey() {
-  const totals = new Map()
+// placeNames writes the names of repositories above them, cut at the next one.
+function placeNames() {
   for (const repo of repos) {
-    for (const [, language] of repo.files) if (language in COLOURS) totals.set(language, (totals.get(language) || 0) + 1)
-  }
-  const languages = [...totals].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name]) => name)
-  if (!languages.includes(litLanguage)) litLanguage = ''
-  $('key').replaceChildren(...languages.map(name => h('button', {
-    type: 'button', 'aria-pressed': String(name === litLanguage),
-    onclick: () => { litLanguage = litLanguage === name ? '' : name; drawKey(); upload() },
-  }, h('span', { class: 'dot', '--c': colourOf(name) }), name)))
-}
-
-/* What the address asks for */
-
-let turn = 0 // counts selections, so that slow answers to old ones are dropped
-
-async function render() {
-  const mine = ++turn
-  const params = state()
-  const query = params.get('q') || ''
-  if (document.activeElement !== $('query')) $('query').value = query
-  const repo = repos.find(r => String(r.id) === params.get('repo'))
-  matches = null
-  traces = null
-  if (repos.length) visit(query ? null : repo)
-  upload()
-
-  let content
-  if (query) content = await searchPanel(query, mine)
-  else if (repo && params.get('file')) content = await filePanel(repo, params.get('file'), mine)
-  else if (repo) content = await repoPanel(repo)
-  else content = overviewPanel()
-  if (mine !== turn) return
-  $('panel').replaceChildren(...content)
-  $('panel').scrollTop = 0
-  upload()
-}
-
-window.addEventListener('hashchange', render)
-
-/* Panels */
-
-// breakable lets a long path wrap after its slashes.
-const breakable = path => path.split(/(?<=[\\/])/).flatMap(part => [part, h('wbr')])
-
-function pathLabel(path) {
-  const cut = parentOf(path) ? parentOf(path).length + 1 : 0
-  return h('span', { class: 'path' }, h('b', {}, path.slice(cut)), ' ', h('small', {}, breakable(path.slice(0, cut))))
-}
-
-const fileRow = (repo, path, note = '') => h('li', {}, h('button', { type: 'button', onclick: () => go({ repo: repo.id, file: path }) },
-  pathLabel(path), h('small', {}, note)))
-
-function overviewPanel() {
-  if (!repos.length) {
-    return [h('h1', {}, 'No repositories yet'),
-      h('p', {}, 'Add one from a terminal. Relith indexes it within seconds and keeps it up to date while it runs.'),
-      h('pre', {}, 'relith repo add ~/path/to/project')]
-  }
-  const largest = repos[0].files.length || 1
-  return [h('h1', {}, 'Repositories'),
-    h('ul', { class: 'rows' }, repos.map(repo => h('li', {}, h('button', { type: 'button', onclick: () => go({ repo: repo.id }) },
-      h('span', { class: 'path' }, h('b', {}, repo.name), repo.status === 'failed' ? h('span', { class: 'warn' }, ' failed') : ''),
-      h('span', { class: 'bar' }, h('i', { '--d': repo.files.length / largest })),
-      h('small', {}, number.format(repo.files.length))))))]
-}
-
-async function repoPanel(repo) {
-  const problem = {
-    failed: 'The last index run failed. Check that the folder still exists, then run relith index.',
-    pending: 'Not indexed yet. Run relith index, or leave relith serve running.',
-    indexing: 'Being indexed right now.',
-  }[repo.status]
-  let hubs = []
-  let none = 'No links between files found.'
-  try {
-    hubs = await getJSON(`/v1/repos/${repo.id}/hubs`)
-  } catch (err) {
-    none = `The links could not be loaded: ${err.message}`
-  }
-  return [
-    h('h1', {}, repo.name),
-    h('p', { class: 'muted' }, breakable(repo.path)),
-    h('p', {}, `${count(repo.files.length, 'file')}, ${size(repo.bytes)}`, repo.last_indexed_at ? `, indexed ${ago(repo.last_indexed_at)}` : ''),
-    problem ? h('p', { class: 'warn' }, problem) : '',
-    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'action', onclick: () => askRemove(repo) }, 'Remove')),
-    h('h2', {}, 'Languages'),
-    h('div', { class: 'stack' }, repo.languages.map(l => h('i', { '--b': l.bytes, '--c': colourOf(l.name) }))),
-    h('div', { class: 'languages' }, repo.languages.flatMap(l =>
-      [h('span', { class: 'dot', '--c': colourOf(l.name) }), h('span', {}, languageName(l.name)), h('small', {}, size(l.bytes))])),
-    h('h2', {}, 'Most connected files'),
-    hubs.length ? h('ul', { class: 'rows' }, hubs.map(hub => fileRow(repo, hub.path, count(hub.links, 'link')))) : h('p', { class: 'muted' }, none),
-  ]
-}
-
-async function filePanel(repo, path, mine) {
-  const file = repo.files[repo.index.get(path)]
-  const head = [
-    h('h1', {}, path.split(/[\\/]/).pop()),
-    h('p', { class: 'muted' }, breakable(path)),
-    h('p', {}, file ? `${languageName(file[1])}, ${size(file[2])}, in ` : 'In ', h('a', { href: `#repo=${repo.id}` }, repo.name)),
-    h('div', { class: 'actions' }, h('button', { type: 'button', class: 'action', onclick: () => openFile(repo.id, repo.name, path) }, 'Open file')),
-  ]
-  try {
-    const links = await getJSON(`/v1/repos/${repo.id}/links?path=${encodeURIComponent(path)}`)
-    // A file can be linked both by an import and by the calls behind it.
-    const paths = list => new Set(list.map(l => l.path))
-    const uses = paths(links.uses)
-    const usedBy = paths(links.usedBy)
-    if (mine === turn) traces = { repo, from: path, uses, usedBy }
-    const list = (set, none) => (set.size ? h('ul', { class: 'rows' }, [...set].map(p => fileRow(repo, p))) : h('p', { class: 'muted' }, none))
-    return [...head,
-      h('h2', { class: 'used' }, 'Used by'), list(usedBy, 'No indexed file uses it.'),
-      h('h2', { class: 'uses' }, 'Uses'), list(uses, 'It uses no other indexed file.')]
-  } catch (err) {
-    return [...head, h('p', { class: 'warn' }, `The links could not be loaded: ${err.message}`)]
+    const [x, y] = screen(repo.column * COLUMN, repo.y)
+    const room = (repo.columns + 2.5) * COLUMN * camera.zoom
+    const most = Math.min(world.band * camera.zoom * .72, 72)
+    const size = Math.max(Math.min(11, most), Math.min(most, room / (repo.name.length * .62)))
+    repo.label.hidden = size < 7 || room < 24 || x + room < 0 || x > width || y < 0 || y - size > height
+    if (repo.label.hidden) continue
+    repo.label.style.maxWidth = `${room / size * 20}px`
+    repo.label.style.transform = `translate(${x}px, ${y - size * .25 - 20}px) scale(${size / 20})`
   }
 }
 
-const queryWords = query => (query.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) || []).filter(w => !['and', 'or', 'not', 'near', 'fts'].includes(w))
-
-async function searchPanel(query, mine) {
-  let hits
-  try {
-    hits = await getJSON(`/v1/search?limit=${MAX_HITS}&q=${encodeURIComponent(query)}`)
-  } catch (err) {
-    return [h('h1', {}, 'The search failed'), h('p', { class: 'warn' }, err.message)]
+function drawNames() {
+  for (const repo of repos) {
+    repo.label = h('button', { type: 'button', onclick: () => go({ repo: repo.id }) }, repo.name)
+    if (repo.status === 'failed') repo.label.classList.add('failed')
   }
-  if (mine === turn) {
-    matches = new Map()
-    for (const hit of hits) {
-      if (!matches.has(hit.repo_id)) matches.set(hit.repo_id, new Set())
-      matches.get(hit.repo_id).add(hit.path)
+  repos.sort((a, b) => b.length - a.length)
+  $('names').replaceChildren(...repos.map(repo => repo.label))
+}
+
+function drawHits(strength) {
+  const w = Math.max(3, (COLUMN - 2.4) * camera.zoom)
+  const tall = Math.max(1.6, camera.zoom)
+  for (const halo of hits.length > 3000 ? [0] : [3, 0]) {
+    ink.globalAlpha = strength * searching * (halo ? .22 : 1)
+    ink.fillStyle = theme.accent
+    for (const { file, line } of hits) {
+      if (line >= file.lines) continue
+      const [x, y] = screen(...position(file, HEAD + line))
+      if (x > -w && x < width && y > 0 && y < height) ink.fillRect(x - halo, y - halo, w + 2 * halo, tall + 2 * halo)
     }
   }
-  if (!hits.length) {
-    return [h('h1', {}, 'No matches'),
-      h('p', {}, 'No indexed code contains the main words of the search. Try others, or the start of a name.')]
+  ink.globalAlpha = 1
+}
+
+/* Text, once it is large enough to read */
+
+const texts = new Map() // file to lines, or null while they load
+let loading = 0
+let tags = []           // links to other repositories, as drawn
+
+function textOf(file) {
+  if (texts.has(file)) return texts.get(file)
+  if (loading >= 8) return null
+  if (texts.size > 400) texts.clear()
+  loading++
+  texts.set(file, null)
+  get(`/v1/repos/${file.repo.id}/content?path=${encodeURIComponent(file.path)}`)
+    .then(res => res.text(), () => 'This file cannot be read.')
+    .then(text => { if (texts.has(file)) texts.set(file, text.split('\n').map(line => line.replaceAll('\t', '    ').replace('\r', ''))) })
+    .finally(() => { loading--; wake() })
+  return null
+}
+
+const KEYWORD = /^(?:func|function|def|fn|class|interface|struct|type|enum|trait|impl|return|if|else|elif|for|while|switch|match|case|import|package|from|use|const|let|var|val|mut|public|private|protected|static|final|void|new|async|await|export|default|try|catch|except|finally|throw|throws|raise|nil|null|None|true|false|True|False|self|this|extends|implements|defer|go|range|chan|in|of|with|as|lambda|yield|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|TABLE|JOIN)$/
+const TOKEN = /(\/\/.*|#(?![0-9a-fA-F]{3,8}\b).*|\/\*.*|^\s*\*.*)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`[^`]*`?)|([A-Za-z_]\w*)|(\d[\w.]*)/g
+
+function drawText(strength) {
+  const line = camera.zoom
+  const size = line / 1.5
+  const across = (COLUMN - 2.4) * line
+  const step = across / CHARS
+  const [left, top] = point(0, 0)
+  const [right, bottom] = point(width, height)
+  const wanted = query.toLowerCase()
+  setFont(400, size)
+  const squeeze = step / (ink.measureText('0').width || 1)
+  ink.globalAlpha = strength
+  // write puts text on the grid of characters, whatever the width of the font.
+  const write = (text, x, y, colour) => {
+    ink.fillStyle = colour
+    ink.setTransform(density * squeeze, 0, 0, density, x * density, y * density)
+    ink.fillText(text, 0, 0)
+    ink.setTransform(density, 0, 0, density, 0, 0)
   }
-  const words = queryWords(query)
-  const matched = hits.length === 1 ? '1 match' : `${hits.length === MAX_HITS ? 'First ' : ''}${hits.length} matches`
-  return [h('h1', {}, matched),
-    h('p', { class: 'muted' }, `In ${count(matches?.size || 0, 'repo')}, lit in the field.${hits.length > SHOWN_HITS ? ` The best ${SHOWN_HITS} are listed.` : ''}`),
-    ...hits.slice(0, SHOWN_HITS).map(hit => {
-      const lines = hit.content.replace(/\n+$/, '').split('\n')
-      const found = Math.max(0, lines.findIndex(line => words.some(w => line.toLowerCase().includes(w))))
-      const line = hit.line + found
-      return h('button', { type: 'button', class: 'hit', onclick: () => openFile(hit.repo_id, hit.repo_name, hit.path, line) },
-        pathLabel(hit.path), h('div', { class: 'muted' }, h('span', { class: 'dot', '--c': colourOf(hit.language) }), `${hit.repo_name}, line ${number.format(line)}`),
-        codeBlock(outdent(lines.slice(found, found + 3)), line, words))
-    })]
+  for (const { file, line: first, n, at: [px, py] } of parts) {
+    if (px > right || px + COLUMN < left || py > bottom || py + n < top || lastChange(file) === undefined) continue
+    const text = textOf(file)
+    const links = connections.get(file.id)
+    for (let k = Math.max(0, Math.floor(top - py)); k < Math.min(n, Math.ceil(bottom - py)); k++) {
+      const at = first + k - HEAD
+      const [x, y] = screen(px, py + k)
+      const base = y + size * 1.08
+      if (at === -2) {
+        ink.fillStyle = theme.ink
+        ink.fillRect(x, y, across, line * 1.1)
+        setFont(700, size)
+        write(file.path.length > CHARS - 2 ? '…' + file.path.slice(3 - CHARS) : file.path, x + step, base, theme.paper)
+        setFont(400, size)
+      }
+      if (at < 0 || !text || at >= text.length) continue
+      const full = text[at]
+      const shown = full.length > CHARS ? full.slice(0, CHARS - 1) + '…' : full
+      if (marked?.file === file && marked.line === at + 1) {
+        ink.fillStyle = theme.raised
+        ink.fillRect(x - step, y, across + 2 * step, line)
+      }
+      if (wanted.length > 1) {
+        const lower = shown.toLowerCase()
+        ink.fillStyle = theme.accent
+        for (let q = lower.indexOf(wanted); q >= 0; q = lower.indexOf(wanted, q + wanted.length)) {
+          ink.globalAlpha = strength * .4
+          ink.fillRect(x + q * step, y, wanted.length * step, line)
+          ink.globalAlpha = strength
+        }
+      }
+      let end = 0
+      for (const match of shown.matchAll(TOKEN)) {
+        const [token, comment, string, word, digits] = match
+        if (match.index > end) write(shown.slice(end, match.index), x + end * step, base, theme.dim)
+        write(token, x + match.index * step, base, comment ? theme.dim : string ? theme.string : digits ? theme.number : KEYWORD.test(word) ? theme.keyword : theme.ink)
+        end = match.index + token.length
+      }
+      if (end < shown.length) write(shown.slice(end), x + end * step, base, theme.dim)
+      if (links?.has(at + 1)) drawTags(links.get(at + 1), x + across, y, base, line, step, write)
+    }
+  }
+  ink.globalAlpha = 1
 }
 
-function outdent(lines) {
-  const indents = lines.filter(l => l.trim()).map(l => l.match(/^\s*/)[0].length)
-  return lines.map(l => l.slice(Math.min(...indents)))
+// drawTags shows at the end of a line which repositories it is linked to. They
+// stay inside the column.
+function drawTags(links, right, y, base, line, step, write) {
+  const seen = new Set()
+  for (const link of links) {
+    const target = byID.get(link.to)
+    const text = target && `${link.uses ? 'calls' : 'called by'} ${target.repo.name}`
+    if (!text || seen.has(text) || seen.size === 3) continue
+    seen.add(text)
+    const w = (text.length + 2) * step
+    right -= w + step
+    const over = pointer && pointer.x > right && pointer.x < right + w && pointer.y > y && pointer.y < y + line
+    ink.fillStyle = over ? theme.ink : theme.accent
+    ink.fillRect(right, y, w, line)
+    write(text, right + step, base, theme.paper)
+    tags.push({ x: right, y, w, h: line, target, line: link.line })
+  }
 }
 
-function highlight(line, words) {
-  if (!words.length) return [line]
-  const pattern = new RegExp(`(${words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'giu')
-  return line.split(pattern).map((part, i) => (i % 2 ? h('mark', {}, part) : part))
+/* Search */
+
+let query = ''
+let hits = []         // { file, line }, lines counted from 0
+let found = new Set() // files with hits
+let visited = -1
+let typing = 0
+let asking = null
+
+async function search(text) {
+  asking?.abort()
+  query = text.trim()
+  visited = -1
+  let total = 0
+  if (query.length > 1) {
+    asking = new AbortController()
+    try {
+      const answer = await getJSON('/v1/lines?q=' + encodeURIComponent(query), { signal: asking.signal })
+      total = answer.total
+      hits = answer.hits.map(([id, line]) => ({ file: byID.get(id), line })).filter(hit => hit.file)
+    } catch (err) {
+      if (err.name === 'AbortError') return
+      hits = []
+      $('found').textContent = err.message
+      return
+    }
+  } else {
+    hits = []
+  }
+  found = new Set(hits.map(hit => hit.file))
+  const where = new Set(hits.map(hit => hit.file.repo)).size
+  $('found').textContent = query.length < 2 ? '' : total ? `${count(total, 'line')} in ${count(where, 'repository', 'repositories')}` : 'No line says that'
+  statesOld = true
+  wake()
 }
 
-function codeBlock(lines, firstLine, words = [], target = 0) {
-  return h('div', { class: 'code' }, lines.flatMap((line, i) => [
-    h('span', { class: firstLine + i === target && 'target' }, String(firstLine + i)),
-    h('code', {}, ...highlight(line, words), '\n'),
-  ]))
+function visit(step) {
+  if (!hits.length) return
+  visited = visited < 0 && step < 0 ? hits.length - 1 : (visited + step + hits.length) % hits.length
+  $('found').textContent = `${number.format(visited + 1)} of ${number.format(hits.length)}`
+  showLine(hits[visited].file, hits[visited].line + 1)
 }
 
-let typing
-$('query').addEventListener('input', () => {
-  clearTimeout(typing)
-  typing = setTimeout(() => {
-    const query = $('query').value.trim()
-    // One history entry per search, not one per letter.
-    if (query && state().has('q')) { history.replaceState(null, '', '#' + new URLSearchParams({ q: query })); render() }
-    else go({ q: query })
-  }, 200)
+/* What the address asks for. Back, reload and bookmarks work. */
+
+let staying = false // the next change of the address moves nothing
+let shown = ''
+const go = (params, stay = false) => {
+  const next = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()
+  staying = stay
+  if (next === location.hash.slice(1)) render(!stay)
+  else location.hash = next
+}
+
+function render(move = true) {
+  const wanted = new URLSearchParams(location.hash.slice(1))
+  const repo = repos.find(r => String(r.id) === wanted.get('repo'))
+  const file = repo?.files.find(f => f.path === wanted.get('file'))
+  const line = Number(wanted.get('line')) || 0
+  if (move) shown = ''
+  $('panel').hidden = !repo
+  if (!repo) marked = null
+  if (file) filePanel(file)
+  else if (repo) repoPanel(repo)
+  if (!move) return wake()
+  if (file) showLine(file, line)
+  else if (repo) showRepo(repo)
+  else flyTo(everything())
+}
+window.addEventListener('hashchange', () => {
+  render(!staying)
+  staying = false
 })
-$('search').addEventListener('submit', event => event.preventDefault())
 
-/* File viewer */
+/* Panel */
 
-async function openFile(repoID, repoName, path, line = 0) {
-  $('viewer-path').textContent = path
-  $('viewer-repo').textContent = repoName
-  $('viewer-code').replaceChildren(h('p', { class: 'muted' }, 'Loading...'))
-  if (!$('viewer').open) $('viewer').showModal()
-  try {
-    const res = await fetch(`/v1/repos/${repoID}/content?path=${encodeURIComponent(path)}`)
-    if (!res.ok) throw new Error((await res.json()).error)
-    const all = (await res.text()).replace(/\n$/, '').split('\n')
-    const from = Math.max(0, Math.min(line - VIEWER_LINES / 2, all.length - VIEWER_LINES))
-    const lines = all.slice(from, from + VIEWER_LINES)
-      .map(text => (text.length > VIEWER_COLUMNS ? text.slice(0, VIEWER_COLUMNS) + ' ... (long line cut)' : text))
-    $('viewer-code').replaceChildren(
-      lines.length < all.length ? h('p', { class: 'muted' }, `Showing lines ${number.format(from + 1)} to ${number.format(from + lines.length)} of ${number.format(all.length)}.`) : '',
-      codeBlock(lines, from + 1, [], line))
-    $('viewer-code').querySelector('.target')?.scrollIntoView({ block: 'center' })
-  } catch (err) {
-    $('viewer-code').replaceChildren(h('p', { class: 'muted' }, `The file could not be opened: ${err.message}`))
-  }
+const row = (label, note, onclick, colour) => h('button', { type: 'button', class: 'row', onclick },
+  colour ? h('i', { class: 'swatch', colour }) : [], h('span', {}, label), h('small', {}, note))
+const close = () => h('button', { type: 'button', class: 'close', onclick: () => go({}, true) }, 'Close')
+
+// fill shows a panel, and adds to it what has to be asked for.
+function fill(key, head, more) {
+  if (shown === key) return
+  shown = key
+  $('panel').replaceChildren(close(), ...head)
+  $('panel').scrollTop = 0
+  more().then(
+    rest => { if (shown === key) $('panel').append(...rest) },
+    err => { if (shown === key) $('panel').append(h('p', {}, 'Could not load the rest: ' + err.message)) })
 }
 
-/* Removing */
+function repoPanel(repo) {
+  const languages = new Map()
+  for (const file of repo.files) languages.set(file.language, (languages.get(file.language) || 0) + file.lines)
+  const latest = repo.files.toSorted((a, b) => b.times[0] - a.times[0]).slice(0, 8)
+  const lines = repo.files.reduce((sum, file) => sum + file.lines, 0)
+  const openFile = path => () => go({ repo: repo.id, file: path })
+  fill(`repo ${repo.id} ${lines} ${latest[0]?.times[0]}`, [
+    h('h1', {}, repo.name),
+    h('p', {}, repo.path),
+    h('p', {}, `${count(repo.files.length, 'file')}, ${count(lines, 'line')}`),
+    repo.status === 'failed' ? h('p', { role: 'alert' }, 'The last indexing failed. Try again below.') : [],
+    h('h2', {}, 'Changed last'),
+    latest.map(file => row(file.path, ago(file.times[0]), openFile(file.path))),
+    h('h2', {}, 'Languages'),
+    [...languages].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, n]) =>
+      h('div', { class: 'row' }, h('i', { class: 'swatch', colour: languageColour(name) }), h('span', {}, name || 'Other files'), h('small', {}, count(n, 'line')))),
+  ].flat(), async () => {
+    const hubs = await getJSON(`/v1/repos/${repo.id}/hubs`)
+    return [
+      ...(hubs.length ? [h('h2', {}, 'Most connected files'), ...hubs.slice(0, 8).map(hub => row(hub.path, count(hub.links, 'link'), openFile(hub.path)))] : []),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', onclick: event => reindex(repo, event.currentTarget) }, 'Index again'),
+        h('button', { type: 'button', onclick: () => askRemove(repo) }, 'Remove')),
+    ]
+  })
+}
+
+function filePanel(file) {
+  const { repo } = file
+  const cross = [...(connections.get(file.id)?.values() || [])].flat()
+  fill(`file ${file.id} ${file.hash} ${cross.length}`, [
+    h('h1', {}, file.path.split('/').at(-1)),
+    h('p', {}, file.path),
+    h('p', {}, `${count(file.lines, 'line')}, changed ${ago(file.times[0])}, ${count(file.times.length, 'time')} in all`),
+    row(repo.name, 'Show repository', () => go({ repo: repo.id })),
+  ], async () => {
+    const links = await getJSON(`/v1/repos/${repo.id}/links?path=${encodeURIComponent(file.path)}`)
+    const list = (title, entries) => (entries.length ? [h('h2', {}, title), ...entries] : [])
+    const inside = entries => entries.slice(0, 40).map(link => row(link.path, link.kind, () => go({ repo: repo.id, file: link.path })))
+    const outside = cross.filter(link => byID.has(link.to)).slice(0, 40).map(link => {
+      const target = byID.get(link.to)
+      return row(`${target.repo.name}/${target.path}`, `${link.uses ? 'calls' : 'called by'}: ${link.name}`, () => go({ repo: target.repo.id, file: target.path, line: link.line }))
+    })
+    const all = [...list('In other repositories', outside), ...list('Uses', inside(links.uses)), ...list('Used by', inside(links.usedBy))]
+    return all.length ? all : [h('h2', {}, 'No links'), h('p', {}, 'Relith knows no file that uses this one or is used by it.')]
+  })
+}
+
+async function reindex(repo, button) {
+  button.disabled = true
+  button.textContent = 'Indexing'
+  try {
+    const { files_indexed: n } = await getJSON(`/v1/repos/${repo.id}/index`, { method: 'POST' })
+    button.textContent = n ? `${count(n, 'file')} updated` : 'Nothing had changed'
+  } catch (err) {
+    button.textContent = 'Failed: ' + err.message
+  }
+  button.disabled = false
+}
 
 function askRemove(repo) {
-  $('confirm-title').textContent = `Remove ${repo.name} from Relith?`
+  $('confirm-title').textContent = `Remove ${repo.name}?`
   $('confirm-error').textContent = ''
   $('confirm-remove').onclick = async () => {
     try {
-      const res = await fetch(`/v1/repos/${repo.id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error((await res.text()) || res.statusText)
+      await get(`/v1/repos/${repo.id}`, { method: 'DELETE' })
+      $('confirm').close()
+      go({})
     } catch (err) {
-      $('confirm-error').textContent = `It could not be removed: ${err.message}`
-      return
+      $('confirm-error').textContent = err.message
     }
-    $('confirm').close()
-    go({})
-    load()
   }
   $('confirm').showModal()
 }
+$('confirm-keep').onclick = () => $('confirm').close()
 
-for (const button of document.querySelectorAll('[data-close]')) {
-  button.addEventListener('click', () => button.closest('dialog').close())
+/* Input */
+
+let following = false
+let pointer = null
+const pointers = new Map()
+let travelled = 0
+
+function onTag(x, y) {
+  return tags.find(tag => x > tag.x && x < tag.x + tag.w && y > tag.y && y < tag.y + tag.h)
 }
-for (const dialog of document.querySelectorAll('dialog')) {
-  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close() })
+
+const stage = $('text')
+const at = event => {
+  const box = stage.getBoundingClientRect()
+  return { x: event.clientX - box.left, y: event.clientY - box.top }
 }
-document.addEventListener('keydown', event => {
-  if (document.querySelector('dialog[open]')) return
-  if (event.key === '/' && !event.ctrlKey && !event.metaKey && document.activeElement !== $('query')) {
-    event.preventDefault()
-    $('query').focus()
-    $('query').select()
+
+stage.addEventListener('pointerdown', event => {
+  if (!pointers.size) travelled = 0
+  pointers.set(event.pointerId, at(event))
+  stage.setPointerCapture(event.pointerId)
+  flight = null
+})
+stage.addEventListener('pointermove', event => {
+  const place = pointer = at(event)
+  const before = pointers.get(event.pointerId)
+  if (before) {
+    const others = [...pointers].filter(([id]) => id !== event.pointerId).map(([, p]) => p)
+    pointers.set(event.pointerId, place)
+    travelled += Math.hypot(place.x - before.x, place.y - before.y)
+    if (others.length) {
+      const apart = p => Math.hypot(p.x - others[0].x, p.y - others[0].y)
+      zoomBy(apart(place) / Math.max(1, apart(before)), (place.x + others[0].x) / 2, (place.y + others[0].y) / 2)
+    }
+    const share = pointers.size
+    camera = { ...camera, x: camera.x - (place.x - before.x) / camera.zoom / share, y: camera.y - (place.y - before.y) / camera.zoom / share }
+    stage.classList.toggle('dragging', travelled > 4)
+    $('tip').hidden = true
+    return wake()
   }
-  if (event.key === 'Escape') {
-    $('query').value = ''
-    $('query').blur()
-    if (location.hash) go({})
+  const tag = onTag(place.x, place.y)
+  const under = camera.zoom < READING && fileAt(repos, ...point(place.x, place.y), world.band)
+  stage.classList.toggle('pointing', Boolean(tag || under?.repo))
+  if (tags.length) wake()
+  tip(under, place)
+})
+function tip(under, place) {
+  $('tip').hidden = !under?.repo
+  if (!under?.repo) return
+  const { repo, file } = under
+  $('tip').textContent = file ? `${repo.name}/${file.path}, changed ${ago(lastChange(file) ?? file.times[0])}` : `${repo.name}, ${count(repo.files.length, 'file')}`
+  $('tip').style.transform = `translate(${Math.max(4, Math.min(place.x + 14, width - $('tip').offsetWidth - 8))}px, ${Math.min(place.y + 18, height - 32)}px)`
+}
+for (const type of ['pointerup', 'pointercancel']) {
+  stage.addEventListener(type, event => {
+    pointers.delete(event.pointerId)
+    stage.classList.remove('dragging')
+    if (type === 'pointerup' && !pointers.size && travelled < 5) press(at(event))
+  })
+}
+function press({ x, y }) {
+  const tag = onTag(x, y)
+  if (tag) return go({ repo: tag.target.repo.id, file: tag.target.path, line: tag.line })
+  const { repo, file, line } = fileAt(repos, ...point(x, y), world.band)
+  $('tip').hidden = true
+  if (file) go({ repo: repo.id, file: file.path, line }, camera.zoom >= READING)
+  else if (repo) go({ repo: repo.id })
+}
+stage.addEventListener('pointerleave', () => { pointer = null; $('tip').hidden = true })
+stage.addEventListener('wheel', event => {
+  event.preventDefault()
+  const { x, y } = at(event)
+  $('tip').hidden = true
+  zoomBy(Math.exp(-event.deltaY * (event.deltaMode ? 16 : 1) * (event.ctrlKey ? .01 : .0018)), x, y)
+}, { passive: false })
+stage.addEventListener('keydown', event => {
+  const step = 90 / camera.zoom
+  const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key] || [0, 0]
+  if (event.key === '+' || event.key === '=') zoomBy(1.4)
+  else if (event.key === '-') zoomBy(1 / 1.4)
+  else if (dx || dy) {
+    event.preventDefault()
+    flight = null
+    camera = { ...camera, x: camera.x + dx, y: camera.y + dy }
+    wake()
   }
 })
 
-load()
-setInterval(load, 5000)
+$('home').onclick = () => go({})
+$('query').addEventListener('input', () => {
+  endReplay()
+  clearTimeout(typing)
+  typing = setTimeout(() => search($('query').value), 150)
+})
+$('follow').onclick = () => {
+  following = !following
+  $('follow').setAttribute('aria-pressed', following)
+}
+$('time').addEventListener('input', () => { replaying = 0; setTime($('time').value / 1000) })
+$('replay').onclick = replay
+document.addEventListener('keydown', event => {
+  if ($('confirm').open) return
+  const inQuery = document.activeElement === $('query')
+  if (event.key === 'Escape') {
+    if (!isHome() || location.hash.length > 1) go({})
+    else {
+      $('query').value = ''
+      search('')
+    }
+  } else if (event.key === 'Enter' && inQuery) visit(event.shiftKey ? -1 : 1)
+  else if (event.key === '/' && !inQuery) {
+    event.preventDefault()
+    $('query').focus()
+  }
+})
+
+function resize() {
+  const home = isHome()
+  density = Math.min(devicePixelRatio || 1, 2)
+  width = stage.clientWidth
+  height = stage.clientHeight
+  for (const canvas of [$('wall'), stage]) {
+    canvas.width = width * density
+    canvas.height = height * density
+  }
+  if (Math.abs(Math.log(width / Math.max(1, height) / shape)) > .25 && files.length) {
+    remember()
+    build(home)
+    if (!home) render()
+  } else if (home) camera = everything()
+  countWeeks()
+  wake()
+}
+
+async function start() {
+  for (const [name, { age, swatch = age }] of Object.entries(THEMES)) {
+    $('themes').append(h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => setTheme(name) }, swatch.map(colour => h('i', { colour }))))
+  }
+  painter = createPainter($('wall'))
+  $('wall').addEventListener('webglcontextrestored', () => location.reload())
+  $('wall').addEventListener('webglcontextlost', event => event.preventDefault())
+  let saved
+  try { saved = localStorage.getItem('theme') } catch { /* storage may be off */ }
+  setTheme(saved in THEMES ? saved : 'Aurora')
+  resize()
+  await document.fonts.load('400 12px "Martian Mono"')
+  changedAt = (await getJSON('/v1/changes')).time
+  await loadWall()
+  say(files.length ? '' : empty())
+  new ResizeObserver(resize).observe(stage)
+  if (location.hash.length > 1) render()
+  else if (files.length && !calm.matches) replay()
+  setTimeout(watch, 1500)
+}
+start().catch(err => say('The wall cannot be shown: ' + err.message))

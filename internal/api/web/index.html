@@ -7,42 +7,42 @@
   <link rel="icon" href="data:,">
   <link rel="preload" href="/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script src="/app.js" type="module"></script>
 </head>
 <body>
   <header>
-    <a class="wordmark" href="#" aria-label="Relith, all repositories">relith</a>
-    <form id="search" role="search">
-      <label class="hidden-label" for="query">Search all indexed code</label>
-      <input id="query" type="search" placeholder="Search all indexed code" autocomplete="off" spellcheck="false">
-      <kbd>/</kbd>
-    </form>
+    <button type="button" id="home" aria-label="Relith, show everything">relith</button>
+    <input id="query" type="search" placeholder="Type to light up every line that says it" aria-label="Search every line of code" autocomplete="off" spellcheck="false">
+    <p id="found" role="status"></p>
+    <button type="button" id="latest" hidden></button>
+    <button type="button" id="follow" aria-pressed="false" title="Fly to files as they change">Follow changes</button>
+    <div id="themes" role="group" aria-label="Colours"></div>
   </header>
 
   <main>
-    <canvas id="field" role="img" aria-label="Every indexed file as a point in space. The same files can be reached from the list of repositories."></canvas>
-    <div id="labels"></div>
-    <aside id="panel" aria-live="polite"></aside>
-    <div id="key" role="group" aria-label="Highlight a language"></div>
-    <p id="status"></p>
+    <canvas id="wall"></canvas>
+    <canvas id="text" tabindex="0" aria-label="Every line of every indexed file, side by side. Repositories can be opened with the buttons that follow; search finds lines."></canvas>
+    <div id="names"></div>
+    <aside id="panel" hidden></aside>
+    <p id="message" role="status">Reading your code</p>
+    <div id="tip" hidden></div>
   </main>
 
-  <dialog id="viewer" aria-labelledby="viewer-path">
-    <header>
-      <div><h2 id="viewer-path"></h2><p id="viewer-repo"></p></div>
-      <button type="button" data-close>Close</button>
-    </header>
-    <div id="viewer-code" tabindex="0"></div>
-  </dialog>
+  <footer>
+    <canvas id="weeks"></canvas>
+    <input id="time" type="range" min="0" max="1000" value="1000" aria-label="Show the code as of an earlier date">
+    <button type="button" id="replay">Replay</button>
+    <output id="date" for="time"></output>
+  </footer>
 
   <dialog id="confirm" aria-labelledby="confirm-title">
     <h2 id="confirm-title"></h2>
     <p>Its index and the notes agents saved for it are deleted. The files on disk stay as they are.</p>
     <p id="confirm-error" role="alert"></p>
-    <footer>
-      <button type="button" data-close>Keep it</button>
-      <button type="button" class="invert" id="confirm-remove">Remove repository</button>
-    </footer>
+    <div class="actions">
+      <button type="button" id="confirm-keep">Keep it</button>
+      <button type="button" id="confirm-remove">Remove repository</button>
+    </div>
   </dialog>
 </body>
 </html>
