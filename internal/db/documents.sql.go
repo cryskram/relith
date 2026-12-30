@@ -213,6 +213,91 @@ func (q *Queries) ListDocumentsUnder(ctx context.Context, arg ListDocumentsUnder
 	return items, nil
 }
 
+const listFiles = `-- name: ListFiles :many
+SELECT id, repo_id, path, CAST(COALESCE(language, '') AS TEXT) AS language, size
+FROM documents
+ORDER BY repo_id, path
+`
+
+type ListFilesRow struct {
+	ID       int64  `json:"id"`
+	RepoID   int64  `json:"repo_id"`
+	Path     string `json:"path"`
+	Language string `json:"language"`
+	Size     int64  `json:"size"`
+}
+
+func (q *Queries) ListFiles(ctx context.Context) ([]ListFilesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFiles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesRow{}
+	for rows.Next() {
+		var i ListFilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Path,
+			&i.Language,
+			&i.Size,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRepoLanguages = `-- name: ListRepoLanguages :many
+SELECT repo_id, CAST(COALESCE(language, '') AS TEXT) AS name, COUNT(*) AS files, CAST(SUM(size) AS INTEGER) AS bytes
+FROM documents
+GROUP BY repo_id, name
+ORDER BY repo_id, bytes DESC, name
+`
+
+type ListRepoLanguagesRow struct {
+	RepoID int64  `json:"repo_id"`
+	Name   string `json:"name"`
+	Files  int64  `json:"files"`
+	Bytes  int64  `json:"bytes"`
+}
+
+func (q *Queries) ListRepoLanguages(ctx context.Context) ([]ListRepoLanguagesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRepoLanguages)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRepoLanguagesRow{}
+	for rows.Next() {
+		var i ListRepoLanguagesRow
+		if err := rows.Scan(
+			&i.RepoID,
+			&i.Name,
+			&i.Files,
+			&i.Bytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateDocument = `-- name: UpdateDocument :exec
 UPDATE documents
 SET size = ?,

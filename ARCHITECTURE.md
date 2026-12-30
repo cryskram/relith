@@ -89,9 +89,13 @@ The API has no authentication. It listens on loopback by default, rejects cross-
 | `DELETE /v1/repos/{id}` | Remove one with its index and notes |
 | `POST /v1/repos/{id}/index` | Index now |
 | `GET /v1/search?q=&repo=&language=&path=&limit=` | Full-text search |
-| `GET /v1/content?repo=&path=` | File contents |
+| `GET /v1/content?repo=&path=` | File contents, by repository name |
 | `GET /v1/reason?q=&repo=&max_results=` | Same bundle as `trace_context` |
-| `GET /v1/graph?repo=` | Nodes and edges for the dashboard |
+| `GET /v1/overview` | Repositories with files and bytes per language |
+| `GET /v1/files` | Every file as `[path, language, bytes, link]`, by repository id; `link` is the position of its strongest link |
+| `GET /v1/repos/{id}/hubs` | Most connected files |
+| `GET /v1/repos/{id}/links?path=` | Files a file uses, and files that use it |
+| `GET /v1/repos/{id}/content?path=` | File contents |
 
 ## MCP
 

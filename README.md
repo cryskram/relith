@@ -45,9 +45,10 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 - **Small answers** - results carry line numbers and `get_file_content` reads line ranges, so agents fetch the part they need instead of whole files
 - **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), per-line blame, and full patches between any two refs
 - **Cross-file reasoning** - one `trace_context` bundle combining FTS search + symbol matches + references + graph neighbors
-- **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges; visualized with an interactive D3.js force-directed graph
+- **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges
 - **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; notes are lexical-searchable and can be archived. Semantic retrieval is planned for v0.9.
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
+- **Dashboard** - every indexed file is a point in space, gathered by folder and project and tied to the file it is linked to most. Search lights up the matches, and selecting a file shows what uses it. No scripts or fonts from other sites
 - **Multi-repo** - index unlimited repos, search across all at once
 - **File watcher** - the daemon re-indexes files as they change, and catches up on changes made while it was not running
 - **Terminal UI** - Bubble Tea progress bars, spinners, and a server dashboard
@@ -85,7 +86,7 @@ curl -fsSL https://raw.githubusercontent.com/cryskram/relith/main/uninstall.sh |
 # Wire your AI agent (OpenCode, Cursor, Claude Code)
 ./bin/relith install
 
-# Daemon: REST API + graph UI + file watcher
+# Daemon: REST API + dashboard + file watcher
 ./bin/relith serve
 ```
 
@@ -103,7 +104,7 @@ Interactive commands (`index`, `remove`, `serve`) render a Bubble Tea TUI automa
 | `relith index [path]` | Index a repo (or all of them); unchanged files are skipped |
 | `relith search <query>` | Full-text search across all indexed code |
 | `relith status` | Show indexing status with file/chunk counts |
-| `relith serve` | Start the daemon (REST API + graph UI + file watcher) |
+| `relith serve` | Start the daemon (REST API + dashboard + file watcher) |
 | `relith install` | Auto-configure MCP for OpenCode, Cursor, Claude Code |
 | `relith uninstall` | Remove relith MCP configuration from agents |
 | `relith db vacuum` | Reclaim unused database space |
@@ -173,10 +174,10 @@ Via the daemon:
 curl -s 127.0.0.1:9876/v1/health
 curl -s "127.0.0.1:9876/v1/search?q=sqlite"
 curl -s "127.0.0.1:9876/v1/search?q=sqlite&repo=my-repo&language=Go&path=internal/"
-curl -s "127.0.0.1:9876/v1/graph?repo=my-repo"  # graph data (JSON)
+curl -s 127.0.0.1:9876/v1/overview       # repositories and their languages
 ```
 
-The dashboard with the interactive graph is at <http://127.0.0.1:9876/>. The API has no authentication, so keep it on the loopback address unless you trust the network.
+The dashboard is at <http://127.0.0.1:9876/>. The API has no authentication, so keep it on the loopback address unless you trust the network.
 
 ## Configuration
 
@@ -198,7 +199,7 @@ Three binaries share one SQLite (FTS5 + WAL) database:
 | Binary | Role |
 |--------|------|
 | `relith` | CLI + TUI |
-| `relithd` | REST API + graph UI + file watcher |
+| `relithd` | REST API + dashboard + file watcher |
 | `relithmcp` | MCP server over stdio |
 
 `Walk → chunk → extract symbols & refs → build dependency graph → serve` via MCP, HTTP, or TUI.

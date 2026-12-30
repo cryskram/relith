@@ -1,19 +1,15 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/cryskram/relith/internal/db"
@@ -61,122 +57,11 @@ func (h *handlers) stats(w http.ResponseWriter, r *http.Request) {
 	}{stats, float64(stats.TotalRawBytes) / mb, float64(stats.TotalChunkBytes) / mb})
 }
 
-func (h *handlers) graph(w http.ResponseWriter, r *http.Request) {
-	repoName := r.URL.Query().Get("repo")
-
-	repos, err := h.queries.ListRepos(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list repos: "+err.Error())
-		return
-	}
-
-	if repoName != "" {
-		repos = slices.DeleteFunc(repos, func(repo db.Repository) bool { return repo.Name != repoName })
-		if len(repos) == 0 {
-			writeError(w, http.StatusNotFound, "repo not found: "+repoName)
-			return
-		}
-	}
-
-	nodes, edges, err := h.buildGraph(r.Context(), repos)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "graph: "+err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"nodes": nodes,
-		"edges": edges,
-	})
-}
-
-type graphNode struct {
-	ID     int64  `json:"id"`
-	Label  string `json:"label"`
-	Path   string `json:"path"`
-	Group  string `json:"group"`
-	RepoID int64  `json:"repo_id"`
-	Size   int    `json:"size"`
-}
-
-type graphEdge struct {
-	Source int64 `json:"source"`
-	Target int64 `json:"target"`
-	Weight int64 `json:"weight"`
-}
-
-// maxGraphFiles keeps the browser's force layout responsive.
-const maxGraphFiles = 300
-
-// buildGraph returns the best-connected files, each linked to a node for its
-// repository. Repository nodes use negative ids.
-func (h *handlers) buildGraph(ctx context.Context, repos []db.Repository) ([]graphNode, []graphEdge, error) {
-	edgesByRepo := map[int64][]db.GetGraphEdgesFromTableRow{}
-	degree := map[int64]int{}
-	for _, repo := range repos {
-		edges, err := h.queries.GetGraphEdgesFromTable(ctx, repo.ID)
-		if err != nil {
-			return nil, nil, fmt.Errorf("graph edges for repo %s: %w", repo.Name, err)
-		}
-		edgesByRepo[repo.ID] = edges
-		for _, e := range edges {
-			degree[e.SourceID]++
-			degree[e.TargetID]++
-		}
-	}
-	ranked := slices.SortedFunc(maps.Keys(degree), func(a, b int64) int {
-		return cmp.Or(cmp.Compare(degree[b], degree[a]), cmp.Compare(a, b))
-	})
-	kept := map[int64]bool{}
-	for _, id := range ranked[:min(len(ranked), maxGraphFiles)] {
-		kept[id] = true
-	}
-
-	nodes, links := []graphNode{}, []graphEdge{}
-	for _, repo := range repos {
-		added := map[int64]bool{}
-		addFile := func(id int64, path string) {
-			if added[id] {
-				return
-			}
-			added[id] = true
-			nodes = append(nodes, graphNode{
-				ID: id, Label: compactGraphPath(path), Path: path, Group: "file", RepoID: repo.ID, Size: degree[id],
-			})
-			links = append(links, graphEdge{Source: id, Target: -repo.ID, Weight: 1})
-		}
-		for _, e := range edgesByRepo[repo.ID] {
-			if !kept[e.SourceID] || !kept[e.TargetID] {
-				continue
-			}
-			addFile(e.SourceID, e.SourcePath)
-			addFile(e.TargetID, e.TargetPath)
-			links = append(links, graphEdge{Source: e.SourceID, Target: e.TargetID, Weight: e.Weight})
-		}
-		if len(added) > 0 {
-			nodes = append(nodes, graphNode{ID: -repo.ID, Label: repo.Name, Path: repo.Path, Group: "repo", RepoID: repo.ID, Size: 3})
-		}
-	}
-	return nodes, links, nil
-}
-
-func compactGraphPath(path string) string {
-	parts := strings.FieldsFunc(path, func(r rune) bool {
-		return r == '/' || r == '\\'
-	})
-	if len(parts) <= 2 {
-		return path
-	}
-	return strings.Join(parts[len(parts)-2:], "/")
-}
-
 func (h *handlers) listRepos(w http.ResponseWriter, r *http.Request) {
 	repos, err := h.queries.ListRepos(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list repos: "+err.Error())
 		return
-	}
-	if repos == nil {
-		repos = []db.Repository{}
 	}
 	writeJSON(w, http.StatusOK, repos)
 }
@@ -217,21 +102,28 @@ func (h *handlers) createRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) getRepo(w http.ResponseWriter, r *http.Request) {
+	if repo, ok := h.repo(w, r); ok {
+		writeJSON(w, http.StatusOK, repo)
+	}
+}
+
+// repo loads the repository named by the id in the URL, or writes the error.
+func (h *handlers) repo(w http.ResponseWriter, r *http.Request) (db.Repository, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid repo id")
-		return
+		return db.Repository{}, false
 	}
 	repo, err := h.queries.GetRepo(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "repo not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "get repo: "+err.Error())
-		return
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "repo not found")
+		return repo, false
 	}
-	writeJSON(w, http.StatusOK, repo)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "get repo: "+err.Error())
+		return repo, false
+	}
+	return repo, true
 }
 
 func (h *handlers) deleteRepo(w http.ResponseWriter, r *http.Request) {
@@ -248,19 +140,8 @@ func (h *handlers) deleteRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handlers) indexRepo(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid repo id")
-		return
-	}
-
-	repo, err := h.queries.GetRepo(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "repo not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "get repo: "+err.Error())
+	repo, ok := h.repo(w, r)
+	if !ok {
 		return
 	}
 
@@ -281,12 +162,10 @@ func (h *handlers) indexRepo(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) content(w http.ResponseWriter, r *http.Request) {
 	repoName := r.URL.Query().Get("repo")
-	filePath := r.URL.Query().Get("path")
-	if repoName == "" || filePath == "" {
+	if repoName == "" || r.URL.Query().Get("path") == "" {
 		writeError(w, http.StatusBadRequest, "repo and path query params are required")
 		return
 	}
-
 	repos, err := h.queries.ListRepos(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list repos: "+err.Error())
@@ -297,31 +176,173 @@ func (h *handlers) content(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "repo not found: "+repoName)
 		return
 	}
-	repo := repos[i]
+	if doc, ok := h.document(w, r, repos[i].ID); ok {
+		serveFile(w, repos[i], doc)
+	}
+}
 
-	doc, err := h.queries.GetDocumentByPath(r.Context(), db.GetDocumentByPathParams{
-		RepoID: repo.ID,
-		Path:   filePath,
-	})
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			writeError(w, http.StatusNotFound, "file not found: "+filePath)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "get document: "+err.Error())
+func (h *handlers) repoContent(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.repo(w, r)
+	if !ok {
 		return
 	}
+	if doc, ok := h.document(w, r, repo.ID); ok {
+		serveFile(w, repo, doc)
+	}
+}
 
-	fullPath := filepath.Join(repo.Path, doc.Path)
-	content, err := indexer.ReadFileContent(fullPath, 10*1024*1024)
+// document loads the indexed file named by the path parameter. Only paths in
+// the index are served, so a request cannot reach other files.
+func (h *handlers) document(w http.ResponseWriter, r *http.Request, repoID int64) (db.Document, bool) {
+	path := r.URL.Query().Get("path")
+	doc, err := h.queries.GetDocumentByPath(r.Context(), db.GetDocumentByPathParams{RepoID: repoID, Path: path})
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "file not found: "+path)
+		return doc, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "get document: "+err.Error())
+		return doc, false
+	}
+	return doc, true
+}
+
+func serveFile(w http.ResponseWriter, repo db.Repository, doc db.Document) {
+	content, err := indexer.ReadFileContent(filepath.Join(repo.Path, doc.Path), 10*1024*1024)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read file: "+err.Error())
 		return
 	}
-
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(content))
+}
+
+type language struct {
+	Name  string `json:"name"` // empty for files in no known language
+	Files int64  `json:"files"`
+	Bytes int64  `json:"bytes"`
+}
+
+type repoOverview struct {
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	Path          string     `json:"path"`
+	Status        string     `json:"status"`
+	LastIndexedAt *time.Time `json:"last_indexed_at"`
+	Languages     []language `json:"languages"`
+}
+
+// overview returns what the dashboard draws: every repository with its
+// languages, largest first.
+func (h *handlers) overview(w http.ResponseWriter, r *http.Request) {
+	repos, err := h.queries.ListRepos(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list repos: "+err.Error())
+		return
+	}
+	rows, err := h.queries.ListRepoLanguages(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list languages: "+err.Error())
+		return
+	}
+	languages := map[int64][]language{}
+	for _, row := range rows {
+		languages[row.RepoID] = append(languages[row.RepoID], language{row.Name, row.Files, row.Bytes})
+	}
+	result := make([]repoOverview, len(repos))
+	for i, repo := range repos {
+		result[i] = repoOverview{
+			ID: repo.ID, Name: repo.Name, Path: repo.Path, Status: repo.Status,
+			Languages: append([]language{}, languages[repo.ID]...),
+		}
+		if repo.LastIndexedAt.Valid {
+			result[i].LastIndexedAt = &repo.LastIndexedAt.Time
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// files returns every indexed file as [path, language, bytes, link], by
+// repository id. link is the position of the file it is linked to most, or -1.
+// Arrays rather than objects: the dashboard loads all of them at once.
+func (h *handlers) files(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.queries.ListFiles(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list files: "+err.Error())
+		return
+	}
+	links, err := h.queries.ListStrongestLinks(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "list links: "+err.Error())
+		return
+	}
+	files := map[int64][][4]any{}
+	position := make(map[int64]int, len(rows))
+	repoOf := make(map[int64]int64, len(rows))
+	for _, row := range rows {
+		position[row.ID] = len(files[row.RepoID])
+		repoOf[row.ID] = row.RepoID
+		files[row.RepoID] = append(files[row.RepoID], [4]any{row.Path, row.Language, row.Size, -1})
+	}
+	for _, link := range links {
+		// The index may have changed between the two queries.
+		repoID, ok := repoOf[link.SourceDocID]
+		if target, known := position[link.TargetDocID]; ok && known {
+			files[repoID][position[link.SourceDocID]][3] = target
+		}
+	}
+	writeJSON(w, http.StatusOK, files)
+}
+
+func (h *handlers) hubs(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.repo(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.queries.GetHubFiles(r.Context(), db.GetHubFilesParams{RepoID: repo.ID, MaxResults: 12})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "hub files: "+err.Error())
+		return
+	}
+	type hub struct {
+		Path  string `json:"path"`
+		Links int64  `json:"links"`
+	}
+	result := make([]hub, len(rows))
+	for i, row := range rows {
+		result[i] = hub{row.Path, row.EdgeCount}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// links returns the files one file uses and the files that use it.
+func (h *handlers) links(w http.ResponseWriter, r *http.Request) {
+	repo, ok := h.repo(w, r)
+	if !ok {
+		return
+	}
+	doc, ok := h.document(w, r, repo.ID)
+	if !ok {
+		return
+	}
+	rows, err := h.queries.GetDocumentNeighbors(r.Context(), db.GetDocumentNeighborsParams{DocID: doc.ID, MaxResults: 200})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "file links: "+err.Error())
+		return
+	}
+	type link struct {
+		Path string `json:"path"`
+		Kind string `json:"kind"`
+	}
+	uses, usedBy := []link{}, []link{}
+	for _, row := range rows {
+		if row.SourceID == doc.ID {
+			uses = append(uses, link{row.TargetPath, row.Kind})
+		} else {
+			usedBy = append(usedBy, link{row.SourcePath, row.Kind})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string][]link{"uses": uses, "usedBy": usedBy})
 }
 
 func (h *handlers) search(w http.ResponseWriter, r *http.Request) {

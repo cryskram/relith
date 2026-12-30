@@ -23,7 +23,6 @@ type Querier interface {
 	GetDocument(ctx context.Context, id int64) (Document, error)
 	GetDocumentByPath(ctx context.Context, arg GetDocumentByPathParams) (Document, error)
 	GetDocumentNeighbors(ctx context.Context, arg GetDocumentNeighborsParams) ([]GetDocumentNeighborsRow, error)
-	GetGraphEdgesFromTable(ctx context.Context, repoID int64) ([]GetGraphEdgesFromTableRow, error)
 	GetHubFiles(ctx context.Context, arg GetHubFilesParams) ([]GetHubFilesRow, error)
 	GetRepo(ctx context.Context, id int64) (Repository, error)
 	GetRepoByPath(ctx context.Context, path string) (Repository, error)
@@ -32,7 +31,11 @@ type Querier interface {
 	ListDocPathsByPrefix(ctx context.Context, arg ListDocPathsByPrefixParams) ([]string, error)
 	ListDocuments(ctx context.Context, repoID int64) ([]Document, error)
 	ListDocumentsUnder(ctx context.Context, arg ListDocumentsUnderParams) ([]int64, error)
+	ListFiles(ctx context.Context) ([]ListFilesRow, error)
+	ListRepoLanguages(ctx context.Context) ([]ListRepoLanguagesRow, error)
 	ListRepos(ctx context.Context) ([]Repository, error)
+	// SQLite takes the other columns from the row that holds the maximum.
+	ListStrongestLinks(ctx context.Context) ([]ListStrongestLinksRow, error)
 	MarkRepoIndexed(ctx context.Context, id int64) error
 	SetRepoStatus(ctx context.Context, arg SetRepoStatusParams) error
 	UpdateDocument(ctx context.Context, arg UpdateDocumentParams) error

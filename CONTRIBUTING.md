@@ -44,7 +44,7 @@ make sqlc         # regenerate sqlc code after editing sql/ queries
 | Path | Purpose |
 |------|---------|
 | `cmd/relith` | CLI + TUI entrypoint |
-| `cmd/relithd` | Daemon (REST API + graph UI + file watcher) entrypoint |
+| `cmd/relithd` | Daemon (REST API + dashboard + file watcher) entrypoint |
 | `cmd/relithmcp` | MCP server entrypoint |
 | `internal/api` | REST API handlers |
 | `internal/chunker` | Language-aware code chunking |

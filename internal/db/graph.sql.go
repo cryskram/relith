@@ -69,59 +69,6 @@ func (q *Queries) GetDocumentNeighbors(ctx context.Context, arg GetDocumentNeigh
 	return items, nil
 }
 
-const getGraphEdgesFromTable = `-- name: GetGraphEdgesFromTable :many
-SELECT
-  ge.source_doc_id AS source_id,
-  d.path AS source_path,
-  ge.target_doc_id AS target_id,
-  d2.path AS target_path,
-  ge.weight
-FROM graph_edges ge
-JOIN documents d ON d.id = ge.source_doc_id
-JOIN documents d2 ON d2.id = ge.target_doc_id
-WHERE ge.repo_id = ?
-  AND ge.kind = 'references'
-ORDER BY ge.weight DESC
-LIMIT 1000
-`
-
-type GetGraphEdgesFromTableRow struct {
-	SourceID   int64  `json:"source_id"`
-	SourcePath string `json:"source_path"`
-	TargetID   int64  `json:"target_id"`
-	TargetPath string `json:"target_path"`
-	Weight     int64  `json:"weight"`
-}
-
-func (q *Queries) GetGraphEdgesFromTable(ctx context.Context, repoID int64) ([]GetGraphEdgesFromTableRow, error) {
-	rows, err := q.db.QueryContext(ctx, getGraphEdgesFromTable, repoID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []GetGraphEdgesFromTableRow{}
-	for rows.Next() {
-		var i GetGraphEdgesFromTableRow
-		if err := rows.Scan(
-			&i.SourceID,
-			&i.SourcePath,
-			&i.TargetID,
-			&i.TargetPath,
-			&i.Weight,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getHubFiles = `-- name: GetHubFiles :many
 SELECT d.path, r.name AS repo_name, COUNT(*) AS edge_count
 FROM documents d
@@ -154,6 +101,42 @@ func (q *Queries) GetHubFiles(ctx context.Context, arg GetHubFilesParams) ([]Get
 	for rows.Next() {
 		var i GetHubFilesRow
 		if err := rows.Scan(&i.Path, &i.RepoName, &i.EdgeCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStrongestLinks = `-- name: ListStrongestLinks :many
+SELECT source_doc_id, target_doc_id, MAX(weight) AS weight
+FROM graph_edges
+GROUP BY source_doc_id
+`
+
+type ListStrongestLinksRow struct {
+	SourceDocID int64       `json:"source_doc_id"`
+	TargetDocID int64       `json:"target_doc_id"`
+	Weight      interface{} `json:"weight"`
+}
+
+// SQLite takes the other columns from the row that holds the maximum.
+func (q *Queries) ListStrongestLinks(ctx context.Context) ([]ListStrongestLinksRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStrongestLinks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStrongestLinksRow{}
+	for rows.Next() {
+		var i ListStrongestLinksRow
+		if err := rows.Scan(&i.SourceDocID, &i.TargetDocID, &i.Weight); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

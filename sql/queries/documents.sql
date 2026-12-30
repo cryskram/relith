@@ -35,3 +35,14 @@ ORDER BY path;
 SELECT id FROM documents
 WHERE repo_id = ?
   AND (path = sqlc.arg(path) OR SUBSTR(path, 1, LENGTH(CAST(sqlc.arg(prefix) AS TEXT))) = sqlc.arg(prefix));
+
+-- name: ListRepoLanguages :many
+SELECT repo_id, CAST(COALESCE(language, '') AS TEXT) AS name, COUNT(*) AS files, CAST(SUM(size) AS INTEGER) AS bytes
+FROM documents
+GROUP BY repo_id, name
+ORDER BY repo_id, bytes DESC, name;
+
+-- name: ListFiles :many
+SELECT id, repo_id, path, CAST(COALESCE(language, '') AS TEXT) AS language, size
+FROM documents
+ORDER BY repo_id, path;

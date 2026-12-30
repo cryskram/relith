@@ -1,18 +1,3 @@
--- name: GetGraphEdgesFromTable :many
-SELECT
-  ge.source_doc_id AS source_id,
-  d.path AS source_path,
-  ge.target_doc_id AS target_id,
-  d2.path AS target_path,
-  ge.weight
-FROM graph_edges ge
-JOIN documents d ON d.id = ge.source_doc_id
-JOIN documents d2 ON d2.id = ge.target_doc_id
-WHERE ge.repo_id = ?
-  AND ge.kind = 'references'
-ORDER BY ge.weight DESC
-LIMIT 1000;
-
 -- name: GetDocumentNeighbors :many
 SELECT
   ge.source_doc_id AS source_id,
@@ -37,3 +22,9 @@ WHERE CAST(sqlc.arg(repo_id) AS INTEGER) = 0 OR d.repo_id = sqlc.arg(repo_id)
 GROUP BY d.id
 ORDER BY edge_count DESC, r.name, d.path
 LIMIT sqlc.arg(max_results);
+
+-- name: ListStrongestLinks :many
+-- SQLite takes the other columns from the row that holds the maximum.
+SELECT source_doc_id, target_doc_id, MAX(weight) AS weight
+FROM graph_edges
+GROUP BY source_doc_id;

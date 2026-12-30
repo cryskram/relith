@@ -17,6 +17,7 @@ type Result struct {
 	DocumentID int64   `json:"doc_id"`
 	Path       string  `json:"path"`
 	Language   string  `json:"language"`
+	RepoID     int64   `json:"repo_id"`
 	RepoName   string  `json:"repo_name"`
 	ChunkIndex int64   `json:"chunk_index"`
 	Line       int     `json:"line"` // file line Content starts at
@@ -100,7 +101,7 @@ func (s *Searcher) run(ctx context.Context, matchQuery, query string, limit int,
 
 	s.logger.Debug("search", "match_query", matchQuery, "limit", limit, "filters", filters)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT d.id, c.chunk_index, c.start_line, c.content, d.path, COALESCE(d.language, ''), r.name, rank
+		SELECT d.id, c.chunk_index, c.start_line, c.content, d.path, COALESCE(d.language, ''), r.id, r.name, rank
 		FROM chunks_fts f
 		JOIN chunks c ON c.id = f.rowid
 		JOIN documents d ON d.id = c.doc_id
@@ -115,7 +116,7 @@ func (s *Searcher) run(ctx context.Context, matchQuery, query string, limit int,
 	results := []Result{}
 	for rows.Next() {
 		var r Result
-		if err := rows.Scan(&r.DocumentID, &r.ChunkIndex, &r.Line, &r.Content, &r.Path, &r.Language, &r.RepoName, &r.Score); err != nil {
+		if err := rows.Scan(&r.DocumentID, &r.ChunkIndex, &r.Line, &r.Content, &r.Path, &r.Language, &r.RepoID, &r.RepoName, &r.Score); err != nil {
 			return nil, fmt.Errorf("scan: %w", err)
 		}
 		var skipped int
