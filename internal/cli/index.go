@@ -49,7 +49,12 @@ Examples:
 				}
 				return fmt.Errorf("get repo: %w", err)
 			}
-			return indexRepo(app, q, repo)
+			changed, err := indexRepo(app, repo)
+			if err != nil {
+				return err
+			}
+			compactIfWorthwhile(app.db, changed)
+			return nil
 		}
 
 		repos, err := q.ListRepos(context.Background())
@@ -62,15 +67,18 @@ Examples:
 			return nil
 		}
 
-		var indexed int
+		var indexed, changed int
 		for _, repo := range repos {
-			if err := indexRepo(app, q, repo); err != nil {
+			n, err := indexRepo(app, repo)
+			changed += n
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "Index failed for repo %d: %v\n", repo.ID, err)
 				continue
 			}
 			indexed++
 		}
 
+		compactIfWorthwhile(app.db, changed)
 		fmt.Printf("Indexed %d repository(ies)\n", indexed)
 		if failed := len(repos) - indexed; failed > 0 {
 			return fmt.Errorf("%d repository(ies) could not be indexed", failed)
@@ -83,7 +91,8 @@ func init() {
 	rootCmd.AddCommand(indexCmd)
 }
 
-func indexRepo(app *cliApp, q *db.Queries, repo db.Repository) error {
+// indexRepo returns how many files were written to or removed from the index.
+func indexRepo(app *cliApp, repo db.Repository) (changed int, err error) {
 	if term.IsTerminal(int(os.Stdout.Fd())) {
 		return indexRepoTUI(app, repo)
 	}
@@ -92,14 +101,14 @@ func indexRepo(app *cliApp, q *db.Queries, repo db.Repository) error {
 	fmt.Printf("Indexing: %s (%s)\n", repo.Name, repo.Path)
 	result, err := idx.IndexRepo(context.Background(), repo.Path, repo.ID)
 	if err != nil {
-		return fmt.Errorf("index repo %s: %w", repo.Name, err)
+		return 0, fmt.Errorf("index repo %s: %w", repo.Name, err)
 	}
 	fmt.Printf("  Indexed: %d files, %d chunks, %d skipped, %d errors [%s]\n",
 		result.FilesIndexed, result.TotalChunks, result.FilesSkipped, result.FilesError, result.Elapsed)
-	return nil
+	return result.FilesIndexed + result.FilesRemoved, nil
 }
 
-func indexRepoTUI(app *cliApp, repo db.Repository) error {
+func indexRepoTUI(app *cliApp, repo db.Repository) (changed int, err error) {
 	silentLog := slog.New(slog.DiscardHandler)
 	idx := indexer.New(app.db, silentLog, app.cfg.Indexer)
 
@@ -116,7 +125,8 @@ func indexRepoTUI(app *cliApp, repo db.Repository) error {
 	done := make(chan error, 1)
 	go func() {
 		defer close(events)
-		_, err := idx.IndexRepo(ctx, repo.Path, repo.ID)
+		result, err := idx.IndexRepo(ctx, repo.Path, repo.ID)
+		changed = result.FilesIndexed + result.FilesRemoved
 		if err != nil {
 			select {
 			case events <- indexer.ProgressEvent{Phase: "complete", Error: err}:
@@ -126,7 +136,8 @@ func indexRepoTUI(app *cliApp, repo db.Repository) error {
 		done <- err
 	}()
 
-	_, err := tea.NewProgram(tui.NewProgress(events, repo.Name)).Run()
+	_, err = tea.NewProgram(tui.NewProgress(events, repo.Name)).Run()
 	cancel()
-	return errors.Join(err, <-done)
+	err = errors.Join(err, <-done) // changed is set once done delivers
+	return changed, err
 }

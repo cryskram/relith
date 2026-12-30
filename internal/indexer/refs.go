@@ -20,26 +20,29 @@ var skipWords = map[string]bool{
 	"select": true, "range": true, "map": true, "chan": true,
 }
 
+// Ref is a call, with zero-based line and column.
 type Ref struct {
-	Name    string
-	Line    int
-	Col     int
-	Context string
+	Name string
+	Line int
+	Col  int
 }
 
 func isIdentByte(ch byte) bool {
 	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
 }
 
+// ExtractReferences finds names followed by an opening parenthesis. A name
+// called repeatedly by identical lines, or within one line, is reported once.
 func ExtractReferences(content string) []Ref {
 	var refs []Ref
 	seen := make(map[string]bool)
-	line := 0
+	line, lineStart, lineText := 0, 0, ""
 
 	for i := 0; i < len(content); i++ {
 		ch := content[i]
 		if ch == '\n' {
 			line++
+			lineStart, lineText = i+1, ""
 			continue
 		}
 		if ch != '(' {
@@ -74,38 +77,19 @@ func ExtractReferences(content string) []Ref {
 			continue
 		}
 
-		linStart := i
-		for linStart > 0 && content[linStart-1] != '\n' {
-			linStart--
+		if lineText == "" {
+			lineText, _, _ = strings.Cut(content[lineStart:], "\n")
+			lineText = strings.TrimSpace(lineText)
+			lineText = lineText[:min(len(lineText), 120)]
 		}
-		linEnd := i
-		for linEnd < len(content) && content[linEnd] != '\n' {
-			linEnd++
-		}
-		lineStr := content[linStart:linEnd]
-		trimmed := strings.TrimSpace(lineStr)
-		if len(trimmed) > 120 {
-			trimmed = trimmed[:117] + "..."
-		}
-
-		key := name + ":" + trimmed
+		key := name + ":" + lineText
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
 
-		col := nameStart - linStart
-		if col < 0 {
-			col = 0
-		}
-
-		contextStr := strings.Clone(trimmed)
-		refs = append(refs, Ref{
-			Name:    name,
-			Line:    line,
-			Col:     col,
-			Context: contextStr,
-		})
+		// Cloned so that a short name does not keep the whole file in memory.
+		refs = append(refs, Ref{Name: strings.Clone(name), Line: line, Col: nameStart - lineStart})
 	}
 
 	return refs

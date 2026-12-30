@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -151,7 +152,7 @@ func (s *Server) handleFindReferences(ctx context.Context, params map[string]any
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Found %d reference(s) to %q:\n", len(rows), name)
 	for _, r := range rows {
-		fmt.Fprintf(&sb, "[%s] %s:%d: %s\n", r.RepoName, r.Path, r.Line, r.Context)
+		fmt.Fprintf(&sb, "[%s] %s:%d: %s\n", r.RepoName, r.Path, r.Line, s.searcher.LineText(ctx, r.DocID, r.Line, r.Col))
 	}
 	writeCut(&sb, len(rows), maxResults)
 	return s.textContent(sb.String())
@@ -305,34 +306,21 @@ func (s *Server) handleFindCallers(ctx context.Context, params map[string]any) C
 		return s.errorContent(err.Error())
 	}
 	maxResults := intParam(params, "max_results", 20)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT r.name, d.path, refs.line, refs.context
-		FROM refs
-		JOIN documents d ON d.id = refs.doc_id
-		JOIN repositories r ON r.id = d.repo_id
-		WHERE refs.name = ?1 AND (?2 = '' OR r.name = ?2)
-		ORDER BY r.name, d.path, refs.line LIMIT ?3`, name, repoName, maxResults)
+	// Ordered by length, so calls of exactly this name come first.
+	rows, err := s.queries.FindRefs(ctx, db.FindRefsParams{Prefix: name, RepoName: repoName, MaxResults: int64(maxResults)})
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("find callers: %v", err))
 	}
-	defer rows.Close()
-
-	var sb strings.Builder
-	count := 0
-	for ; rows.Next(); count++ {
-		var repo, path, line, text string
-		if err := rows.Scan(&repo, &path, &line, &text); err != nil {
-			return s.errorContent(fmt.Sprintf("find callers: %v", err))
-		}
-		fmt.Fprintf(&sb, "[%s] %s:%s: %s\n", repo, path, line, text)
-	}
-	if err := rows.Err(); err != nil {
-		return s.errorContent(fmt.Sprintf("find callers: %v", err))
-	}
-	if count == 0 {
+	rows = slices.DeleteFunc(rows, func(r db.FindRefsRow) bool { return r.Name != name })
+	if len(rows) == 0 {
 		return s.none(ctx, "No callers found for: "+name)
 	}
-	writeCut(&sb, count, maxResults)
+
+	var sb strings.Builder
+	for _, r := range rows {
+		fmt.Fprintf(&sb, "[%s] %s:%d: %s\n", r.RepoName, r.Path, r.Line, s.searcher.LineText(ctx, r.DocID, r.Line, r.Col))
+	}
+	writeCut(&sb, len(rows), maxResults)
 	return s.textContent(fmt.Sprintf("Callers of %q:\n%s", name, sb.String()))
 }
 
@@ -363,7 +351,7 @@ func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any
 	fmt.Fprintf(&sb, "Outline of %s/%s (%s, %d bytes)\n", repo.Name, doc.Path, doc.Language.String, doc.Size)
 	for _, section := range []struct{ title, query string }{
 		{"Symbols", `SELECT line, name || ' (' || kind || ')' FROM symbols WHERE doc_id = ? ORDER BY line`},
-		{"Calls", `SELECT line, name || ': ' || context FROM refs WHERE doc_id = ? ORDER BY line LIMIT 40`},
+		{"Calls", `SELECT line, name FROM refs WHERE doc_id = ? ORDER BY line LIMIT 40`},
 	} {
 		fmt.Fprintf(&sb, "\n%s:\n", section.title)
 		if err := s.writeLines(ctx, &sb, section.query, doc.ID); err != nil {

@@ -192,7 +192,7 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (TraceBundle, erro
 		for _, row := range refs {
 			bundle.References = append(bundle.References, RefHit{
 				ID: row.ID, DocID: row.DocID, Name: row.Name, Path: row.Path,
-				RepoName: row.RepoName, Line: row.Line, Col: row.Col, Context: row.Context,
+				RepoName: row.RepoName, Line: row.Line, Col: row.Col,
 				Reason: fmt.Sprintf("reference prefix %q", term),
 			})
 			candidates.add(row.DocID, referenceWeight, "reference match")
@@ -202,6 +202,10 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (TraceBundle, erro
 	bundle.Symbols = bundle.Symbols[:min(len(bundle.Symbols), maxResults)]
 	bundle.References = dedupeRefs(bundle.References)
 	bundle.References = bundle.References[:min(len(bundle.References), maxResults)]
+	for i := range bundle.References {
+		ref := &bundle.References[i]
+		ref.Context = e.search.LineText(ctx, ref.DocID, ref.Line, ref.Col)
+	}
 
 	edges := map[[2]int64]EdgeHit{}
 	for _, seed := range candidates.top(maxResults) {

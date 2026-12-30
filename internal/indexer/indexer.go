@@ -26,6 +26,7 @@ type IndexResult struct {
 	FilesIndexed int
 	FilesSkipped int
 	FilesError   int
+	FilesRemoved int
 	TotalChunks  int
 	Elapsed      time.Duration
 }
@@ -195,6 +196,7 @@ func (idx *Indexer) indexRepo(ctx context.Context, repoPath string, repo db.Repo
 	if err := DeleteDocuments(ctx, idx.db, repo.ID, slices.Collect(maps.Values(stale))); err != nil {
 		return result, fmt.Errorf("delete stale documents: %w", err)
 	}
+	result.FilesRemoved = len(stale)
 
 	if result.FilesIndexed > 0 || len(stale) > 0 || repo.Status != "ready" {
 		idx.reportProgress("graph", len(files), start, result, nil)
@@ -511,10 +513,10 @@ func insertContents(ctx context.Context, tx *sql.Tx, docID int64, file preparedF
 				s := symbols[i]
 				return []any{docID, s.Name, s.Kind, s.Line + 1, s.Col + 1}
 			}),
-		batchExec(ctx, tx, "INSERT INTO refs (doc_id, name, line, col, context) VALUES ", 5, len(file.refs),
+		batchExec(ctx, tx, "INSERT INTO refs (doc_id, name, line, col) VALUES ", 4, len(file.refs),
 			func(i int) []any {
 				r := file.refs[i]
-				return []any{docID, r.Name, r.Line + 1, r.Col + 1, r.Context}
+				return []any{docID, r.Name, r.Line + 1, r.Col + 1}
 			}),
 	)
 }

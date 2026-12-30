@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"strconv"
@@ -67,7 +66,7 @@ func removeRepoPlain(app *cliApp, repo db.Repository) error {
 		return fmt.Errorf("delete repo: %w", err)
 	}
 	fmt.Printf("Removed repository: id=%d  name=%s  path=%s\n", repo.ID, repo.Name, repo.Path)
-	vacuumIfNeeded(app.db)
+	compact(app.db)
 	return nil
 }
 
@@ -91,27 +90,8 @@ func removeRepoTUI(app *cliApp, repo db.Repository) error {
 	}
 
 	fmt.Printf("Removed repository: id=%d  name=%s  path=%s\n", repo.ID, repo.Name, repo.Path)
-	vacuumIfNeeded(app.db)
+	compact(app.db)
 	return nil
-}
-
-func vacuumIfNeeded(database *sql.DB) {
-	var pageCount, freelistCount int
-	ctx := context.Background()
-	_ = database.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount)
-	_ = database.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelistCount)
-	if pageCount == 0 {
-		return
-	}
-	freeRatio := float64(freelistCount) / float64(pageCount)
-	if freeRatio > 0.2 {
-		fmt.Printf("Free pages: %.0f%% of database. Running VACUUM to reclaim space...\n", freeRatio*100)
-		if _, err := database.ExecContext(ctx, "VACUUM"); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: VACUUM failed: %v\n", err)
-			return
-		}
-		fmt.Println("VACUUM complete.")
-	}
 }
 
 func init() {

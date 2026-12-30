@@ -1,6 +1,6 @@
 -- name: CreateRef :one
-INSERT INTO refs (doc_id, name, line, col, context)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO refs (doc_id, name, line, col)
+VALUES (?, ?, ?, ?)
 RETURNING *;
 
 -- name: DeleteRefsByDoc :exec

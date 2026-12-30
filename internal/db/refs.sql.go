@@ -10,17 +10,16 @@ import (
 )
 
 const createRef = `-- name: CreateRef :one
-INSERT INTO refs (doc_id, name, line, col, context)
-VALUES (?, ?, ?, ?, ?)
-RETURNING id, doc_id, name, line, col, context
+INSERT INTO refs (doc_id, name, line, col)
+VALUES (?, ?, ?, ?)
+RETURNING id, doc_id, name, line, col
 `
 
 type CreateRefParams struct {
-	DocID   int64  `json:"doc_id"`
-	Name    string `json:"name"`
-	Line    int64  `json:"line"`
-	Col     int64  `json:"col"`
-	Context string `json:"context"`
+	DocID int64  `json:"doc_id"`
+	Name  string `json:"name"`
+	Line  int64  `json:"line"`
+	Col   int64  `json:"col"`
 }
 
 func (q *Queries) CreateRef(ctx context.Context, arg CreateRefParams) (Ref, error) {
@@ -29,7 +28,6 @@ func (q *Queries) CreateRef(ctx context.Context, arg CreateRefParams) (Ref, erro
 		arg.Name,
 		arg.Line,
 		arg.Col,
-		arg.Context,
 	)
 	var i Ref
 	err := row.Scan(
@@ -38,7 +36,6 @@ func (q *Queries) CreateRef(ctx context.Context, arg CreateRefParams) (Ref, erro
 		&i.Name,
 		&i.Line,
 		&i.Col,
-		&i.Context,
 	)
 	return i, err
 }
@@ -54,7 +51,7 @@ func (q *Queries) DeleteRefsByDoc(ctx context.Context, docID int64) error {
 }
 
 const findRefs = `-- name: FindRefs :many
-SELECT refs.id, refs.doc_id, refs.name, refs.line, refs.col, refs.context, d.path, d.repo_id, r.name AS repo_name
+SELECT refs.id, refs.doc_id, refs.name, refs.line, refs.col, d.path, d.repo_id, r.name AS repo_name
 FROM refs
 JOIN documents d ON d.id = refs.doc_id
 JOIN repositories r ON r.id = d.repo_id
@@ -76,7 +73,6 @@ type FindRefsRow struct {
 	Name     string `json:"name"`
 	Line     int64  `json:"line"`
 	Col      int64  `json:"col"`
-	Context  string `json:"context"`
 	Path     string `json:"path"`
 	RepoID   int64  `json:"repo_id"`
 	RepoName string `json:"repo_name"`
@@ -97,7 +93,6 @@ func (q *Queries) FindRefs(ctx context.Context, arg FindRefsParams) ([]FindRefsR
 			&i.Name,
 			&i.Line,
 			&i.Col,
-			&i.Context,
 			&i.Path,
 			&i.RepoID,
 			&i.RepoName,

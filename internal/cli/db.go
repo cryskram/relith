@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,7 +45,10 @@ need free disk space equal to the current database size.`,
 		}
 		defer database.Close()
 
-		// Check current free pages
+		if err := optimizeSearchIndex(database); err != nil {
+			return err
+		}
+
 		var pageCount, freelistCount int
 		ctx := context.Background()
 		_ = database.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount)
@@ -67,13 +71,51 @@ need free disk space equal to the current database size.`,
 			return fmt.Errorf("vacuum: %w", err)
 		}
 
-		// Check free pages after vacuum
+		before := pageCount
 		_ = database.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelistCount)
 		_ = database.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount)
 		fmt.Printf("Done. Database now uses %.1f MB (%.1f MB reclaimed)\n",
-			float64(pageCount*pageSize)/(1024*1024), freeMB)
+			float64(pageCount*pageSize)/(1024*1024), float64((before-pageCount)*pageSize)/(1024*1024))
 		return nil
 	},
+}
+
+// optimizeSearchIndex merges the full-text index. Deleted text otherwise stays
+// in it as tombstones.
+func optimizeSearchIndex(database *sql.DB) error {
+	if _, err := database.Exec(`INSERT INTO chunks_fts(chunks_fts) VALUES ('optimize')`); err != nil {
+		return fmt.Errorf("optimize search index: %w", err)
+	}
+	return nil
+}
+
+// compactIfWorthwhile compacts when a tenth of the files changed or a twelfth
+// of the database is empty; for less, the rewrite costs more than it returns.
+func compactIfWorthwhile(database *sql.DB, changed int) {
+	var files, pages, free int
+	err := database.QueryRow(`SELECT (SELECT COUNT(*) FROM documents),
+		(SELECT page_count FROM pragma_page_count), (SELECT freelist_count FROM pragma_freelist_count)`).Scan(&files, &pages, &free)
+	if err == nil && changed > 0 && (changed*10 > files || free*12 > pages) {
+		compact(database)
+	}
+}
+
+// compact returns disk space after much of the index was replaced or removed.
+// The index is usable without it, so failures are only reported.
+func compact(database *sql.DB) {
+	if err := optimizeSearchIndex(database); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+		return
+	}
+	var pages, free int
+	err := database.QueryRow(`SELECT (SELECT page_count FROM pragma_page_count), (SELECT freelist_count FROM pragma_freelist_count)`).Scan(&pages, &free)
+	if err != nil || free*5 < pages {
+		return
+	}
+	fmt.Println("Compacting the database...")
+	if _, err := database.Exec("VACUUM"); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: compact database: %v\n", err)
+	}
 }
 
 func init() {

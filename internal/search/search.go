@@ -173,3 +173,31 @@ func likeEscape(s string) string {
 		`\`, `\\`,
 	).Replace(s)
 }
+
+// maxLineRunes is how much of a line LineText returns.
+const maxLineRunes = 120
+
+// LineText returns one line of an indexed file, cut around col if it is long.
+// Lines and columns count from one. It returns "" if the line is not indexed.
+func (s *Searcher) LineText(ctx context.Context, docID, line, col int64) string {
+	var content string
+	var start int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT content, start_line FROM chunks
+		WHERE doc_id = ? AND start_line <= ? ORDER BY start_line DESC LIMIT 1`, docID, line).Scan(&content, &start)
+	if err != nil {
+		return ""
+	}
+	text, found := content, true
+	for ; start < line && found; start++ {
+		_, text, found = strings.Cut(text, "\n")
+	}
+	if !found {
+		return ""
+	}
+	text, _, _ = strings.Cut(text, "\n")
+	if from := int(col) - 1 - maxLineRunes/3; len(text) > maxLineRunes && from > 0 && from < len(text) {
+		text = "..." + strings.ToValidUTF8(text[from:min(len(text), from+4*maxLineRunes)], "")
+	}
+	return truncateContent(strings.TrimSpace(text), maxLineRunes)
+}
