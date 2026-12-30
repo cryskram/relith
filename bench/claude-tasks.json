@@ -1,0 +1,55 @@
+{
+  "repository": "https://github.com/restic/restic",
+  "commit": "eba42dac704a9731a134ac915a2b21b7bfb8faae",
+  "tasks": [
+    {
+      "id": "callers",
+      "prompt": "In this repository, one function reads a complete raw file of any type (pack, key, index, ...) from the backend, given the file's type and ID, and reads it again if the content does not match the ID. Find it and explain: where it is implemented, what it does about the local cache, how often it reads again, what the caller receives if the content is still wrong, and which file type is exempt from the comparison. Then list every direct caller in non-test code, with function name and file. Do not edit anything.",
+      "facts": [
+        {"id": "function", "text": "Repository.LoadRaw in internal/repository/raw.go", "pattern": "LoadRaw[\\s\\S]*raw\\.go|raw\\.go[\\s\\S]*LoadRaw"},
+        {"id": "cache", "text": "Drops the file from the local cache (cache.Forget) before reading again, if there is a cache", "pattern": "Forget"},
+        {"id": "once", "text": "Reads again exactly once", "pattern": "\\bonce\\b|one (more|retry|additional)|second time|single retry", "review": true},
+        {"id": "still-wrong", "text": "Returns the damaged data together with restic.ErrInvalidData", "pattern": "ErrInvalidData", "review": true},
+        {"id": "exempt", "text": "The config file is not compared", "pattern": "[Cc]onfig", "review": true},
+        {"id": "runCat", "text": "Caller runCat, cmd/restic/cmd_cat.go", "pattern": "cmd_cat\\.go"},
+        {"id": "runRepairPacks", "text": "Caller runRepairPacks, cmd/restic/cmd_repair_packs.go", "pattern": "cmd_repair_packs\\.go"},
+        {"id": "ExaminePack", "text": "Caller ExaminePack, internal/repository/debug.go", "pattern": "ExaminePack"},
+        {"id": "loadBlobs", "text": "Caller loadBlobs, internal/repository/debug.go", "pattern": "\\bloadBlobs\\b"},
+        {"id": "LoadKey", "text": "Caller LoadKey, internal/repository/key.go", "pattern": "\\bLoadKey\\b"},
+        {"id": "UpgradeRepo", "text": "Caller UpgradeRepo, internal/repository/upgrade_repo.go", "pattern": "\\bUpgradeRepo\\b"},
+        {"id": "LoadUnpacked", "text": "Caller LoadUnpacked, internal/repository/repository.go", "pattern": "\\bLoadUnpacked\\b"},
+        {"id": "no-false", "text": "Names no function as a direct caller that is not one", "pattern": null, "review": true}
+      ]
+    },
+    {
+      "id": "impact",
+      "prompt": "Suppose Repository.loadBlobsFromPack in internal/repository/repository.go started to return an error for every pack with at least one blob, without ever calling its callback. Which restic commands, including command and flag combinations, could no longer do their job? For each, name the chain of functions through which the failure arrives. Also say whether `restic check --read-data` and `restic mount` are affected, and why. Ignore tests. Do not edit anything.",
+      "facts": [
+        {"id": "restore", "text": "restore is affected", "pattern": "\\brestore\\b", "review": true},
+        {"id": "restore-chain", "text": "restore gets there through LoadBlobsFromPack, passed as a function value to newFileRestorer and called in downloadBlobs", "pattern": "newFileRestorer|downloadBlobs|blobsLoader"},
+        {"id": "copy", "text": "copy is affected, through CopyBlobs and repack", "pattern": "cmd_copy|runCopy|copyTree|restic copy", "review": true},
+        {"id": "prune", "text": "prune is affected when it repacks, through PrunePlan.Execute, CopyBlobs and repack", "pattern": "\\bExecute\\b", "review": true},
+        {"id": "forget-prune", "text": "forget --prune is affected, through runPruneWithRepo", "pattern": "forget[^\\n]*--prune", "review": true},
+        {"id": "repair-packs", "text": "repair packs is affected, through RepairPacks and reuploadBlobsFromPack", "pattern": "reuploadBlobsFromPack", "review": true},
+        {"id": "check", "text": "check --read-data is not affected: checkPack reads the pack from the backend itself", "pattern": "checkPack", "review": true},
+        {"id": "mount", "text": "mount is not affected: it reads single blobs with LoadBlob", "pattern": "\\bLoadBlob\\b", "review": true},
+        {"id": "no-false", "text": "Names no other command as affected", "pattern": null, "review": true}
+      ]
+    },
+    {
+      "id": "flow",
+      "prompt": "A laptop running a long `restic backup` is suspended for two hours and then wakes up. Explain step by step what restic does about its repository lock from that moment: how it notices, and why ordinary timers are not enough; after how much time it reacts; which goroutine does what; how it keeps the backup from writing in the meantime while still working on the lock itself; under which conditions the backup may go on; and what happens otherwise. Name the functions, files and time limits involved. Do not edit anything.",
+      "facts": [
+        {"id": "notice", "text": "monitorLockRefresh polls about every second and compares wall-clock time, because timers pause during standby", "pattern": "monitorLockRefresh", "review": true},
+        {"id": "limit", "text": "It reacts 22.5 minutes after the last refresh (30 min stale timeout minus 1.5 times the 5 min refresh interval)", "pattern": "22[.:]5|22 ?m(in)? ?30|22½", "review": true},
+        {"id": "handover", "text": "The monitor asks the refreshLocks goroutine through a channel to force a refresh, which calls tryRefreshStaleLock", "pattern": "tryRefreshStaleLock", "review": true},
+        {"id": "freeze", "text": "The backend is frozen by connectionLimitedBackend.Freeze in internal/backend/sema/backend.go", "pattern": "sema/backend\\.go|connectionLimitedBackend"},
+        {"id": "exempt", "text": "Operations on lock files are exempt from the freeze (typeDependentLimit)", "pattern": "typeDependentLimit|lock file", "review": true},
+        {"id": "exists", "text": "refreshStaleLock requires the old lock file to exist both before and after creating the replacement", "pattern": "checkExistence", "review": true},
+        {"id": "wait", "text": "There is a 200 ms wait between creating the replacement and the second check", "pattern": "200 ?ms|200 milli|waitBeforeLockCheck"},
+        {"id": "success", "text": "On success the old lock file is removed, the backend is unfrozen and the backup goes on", "pattern": "[Uu]nfreez|[Uu]nfroz", "review": true},
+        {"id": "failure", "text": "On failure the context is cancelled while the backend is still frozen, so that nothing can be written", "pattern": "cancel", "review": true}
+      ]
+    }
+  ]
+}
