@@ -1,6 +1,11 @@
 package indexer
 
-import "strings"
+import (
+	"slices"
+	"strings"
+
+	"github.com/cryskram/relith/internal/chunker"
+)
 
 // keywords can stand directly before an opening parenthesis without being
 // called. Names that are a keyword in one language but a common function in
@@ -92,4 +97,22 @@ func ExtractReferences(content string) []Ref {
 	}
 
 	return refs
+}
+
+// withoutDeclarations drops the names that chunks declare on the same line:
+// "func f(" is not a call to f. A one-line function that calls itself or another
+// of the same name, as in "fun flush() = sink.flush()", loses that call, since a
+// line records each name once.
+func withoutDeclarations(refs []Ref, chunks []chunker.Chunk) []Ref {
+	type site struct {
+		name string
+		line int
+	}
+	declared := make(map[site]bool)
+	for _, c := range chunks {
+		for _, s := range c.Symbols {
+			declared[site{s.Name, s.Line}] = true
+		}
+	}
+	return slices.DeleteFunc(refs, func(r Ref) bool { return declared[site{r.Name, r.Line}] })
 }

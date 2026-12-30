@@ -424,7 +424,7 @@ func (idx *Indexer) prepareFile(fi FileInfo, existing db.Document, trustMetadata
 	file.lang = DetectLanguage(fi.RelPath)
 	file.chunks = chunker.Split(file.lang, content)
 	if codeLangs[file.lang] {
-		file.refs = ExtractReferences(content)
+		file.refs = withoutDeclarations(ExtractReferences(content), file.chunks)
 	}
 	return file, nil
 }

@@ -58,7 +58,7 @@ Go is parsed with `go/ast`. Python is split by indentation; Ruby by `end`; JavaS
 
 Extraction is heuristic outside Go. Unusual formatting can hide a symbol from `find_symbol`; `search_code` still finds it.
 
-Every name followed by `(` is stored as a call, once per line, unless it is a language keyword. Calls to everyday names such as `New` or `close` are therefore found by `find_symbol`, but do not link files. A function passed as a value is not a call; `find_symbol` finds it in the full-text index and lists it as a text match. It names the function around each place: the closest symbol above it in the same piece of code or, in Python, the closest whose indented body reaches it.
+Every name followed by `(` is stored as a call, once per line, unless it is a language keyword or declared on that line. Calls to everyday names such as `New` or `close` are therefore found by `find_symbol`, but do not link files. A function passed as a value is not a call; `find_symbol` finds it in the full-text index and lists it as a text match. It names the function around each place: the closest symbol above it in the same piece of code or, in Python, the closest whose indented body reaches it.
 
 ### Graph
 

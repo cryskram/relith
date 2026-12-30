@@ -11,7 +11,7 @@ var (
 	cppInterfacePat   = regexp.MustCompile(`(?m)^\s*(?:public\s+)?interface\s+([A-Za-z_]\w*)`)
 	cppNamespacePat   = regexp.MustCompile(`(?m)^\s*namespace\s+([A-Za-z_]\w*(?:::\w+)*)`)
 	cppFnPat          = regexp.MustCompile(`(?m)^\s*(?:virtual|static|inline|constexpr|extern|template\s*<[^>]*>\s*)?(?:\w+(?:<[^>]*>)?(?:\s*\*+|\s*&)?\s+)+(?:operator\s*)?(?:~)?([A-Za-z_]\w*)\s*\(`)
-	cppControlFlowPat = regexp.MustCompile(`^(?:(?:if|for|while|switch|catch|do)\s*\(|(?:else|return|throw|new|delete|goto)\b)`)
+	cppControlFlowPat = regexp.MustCompile(`^(?:(?:if|for|while|switch|catch|do)\s*\(|(?:else|return|throw|new|delete|goto|await|yield|select|co_await|co_return|co_yield)\b)`)
 	cppIfDefPat       = regexp.MustCompile(`^\s*#\s*(?:include|define|if|ifdef|ifndef|endif|pragma|undef|error|warning|line|region|endregion)`)
 	cppAccessPat      = regexp.MustCompile(`^\s*(public|private|protected)\s*:`)
 	cppAnnotation     = regexp.MustCompile(`^\[.*\]`)

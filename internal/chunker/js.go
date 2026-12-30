@@ -17,6 +17,7 @@ var (
 	jsArrowPatFull  = regexp.MustCompile(`^` + jsModifiers + `(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(`)
 	jsArrowPatShort = regexp.MustCompile(`^` + jsModifiers + `(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*=>`)
 	tsTypePat       = regexp.MustCompile(`^` + jsModifiers + `(?:const\s+)?(interface|enum|type)\s+([A-Za-z_$][\w$]*)`)
+	jsCallback      = regexp.MustCompile(`\bfunction\b`) // in a match of jsMethodPat: a call that is passed a function
 	jsCommentRe     = regexp.MustCompile(`^(//|/\*|\*)`)
 	jsKeywords      = map[string]bool{
 		"if": true, "for": true, "while": true, "switch": true, "catch": true, "function": true, "return": true,
@@ -43,7 +44,7 @@ func matchJSDecl(line string) (name, kind string) {
 	if m := jsArrowPatShort.FindStringSubmatch(line); m != nil {
 		return m[1], "function"
 	}
-	if m := jsMethodPat.FindStringSubmatch(line); len(m) > 1 && !jsKeywords[m[1]] {
+	if m := jsMethodPat.FindStringSubmatch(line); len(m) > 1 && !jsKeywords[m[1]] && !jsCallback.MatchString(m[0]) {
 		return m[1], "function"
 	}
 	return "", ""
