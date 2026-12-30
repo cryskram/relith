@@ -17,6 +17,6 @@ Examples:
 }
 
 func init() {
-	uninstallCmd.Flags().String("agent", "", "Only this agent: opencode, cursor, code")
+	uninstallCmd.Flags().String("agent", "", "Only this agent: "+agentNames())
 	rootCmd.AddCommand(uninstallCmd)
 }

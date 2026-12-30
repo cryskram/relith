@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/indexer"
 )
@@ -55,7 +56,7 @@ func outdatedWarning(outdated []indexer.Outdated) string {
 	const maxNamed = 3
 	var parts []string
 	for _, o := range outdated[:min(len(outdated), maxNamed)] {
-		parts = append(parts, fmt.Sprintf("%s (%s)", o.Repo, oneLine(o.Reason)))
+		parts = append(parts, fmt.Sprintf("%s (%s)", o.Repo, contextstore.OneLine(o.Reason)))
 	}
 	if more := len(outdated) - maxNamed; more > 0 {
 		parts = append(parts, fmt.Sprintf("%d more", more))

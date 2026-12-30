@@ -17,7 +17,14 @@ var installCmd = &cobra.Command{
 Supported agents:
   - opencode  ~/.config/opencode/opencode.json(c)
   - cursor    ~/.cursor/mcp.json
-  - code      Claude Code, through 'claude mcp add --scope user'
+  - code      Claude Code, through 'claude mcp add --scope user', and hooks in
+              ~/.claude/settings.json that show saved notes and ask for new ones
+  - codex     Codex CLI, through 'codex mcp add'
+  - gemini    ~/.gemini/settings.json
+  - windsurf  ~/.codeium/windsurf/mcp_config.json
+  - copilot   ~/.copilot/mcp-config.json
+  - kiro      ~/.kiro/settings/mcp.json
+  - pi        ~/.pi/agent/mcp.json
 
 Examples:
   relith install               Configure every agent that is installed
@@ -45,6 +52,6 @@ Examples:
 }
 
 func init() {
-	installCmd.Flags().String("agent", "", "Only this agent: opencode, cursor, code")
+	installCmd.Flags().String("agent", "", "Only this agent: "+agentNames())
 	rootCmd.AddCommand(installCmd)
 }

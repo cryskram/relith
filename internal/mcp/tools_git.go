@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/git"
 )
 
@@ -135,9 +136,9 @@ var trailers = regexp.MustCompile(`(?mi)^[a-z-]+-by: .*$`)
 // writeCommit adds the message below the subject, where the reasons are, if
 // asked to.
 func writeCommit(sb *strings.Builder, c git.Commit, body bool) {
-	fmt.Fprintf(sb, "%s %s %s: %s\n", c.Hash[:min(len(c.Hash), 7)], c.Date, oneLine(c.Author), oneLine(c.Subject))
-	if text := oneLine(trailers.ReplaceAllString(c.Body, "")); body && text != "" {
-		fmt.Fprintf(sb, "    %s\n", truncate(text, maxBodyRunes))
+	fmt.Fprintf(sb, "%s %s %s: %s\n", c.Hash[:min(len(c.Hash), 7)], c.Date, contextstore.OneLine(c.Author), contextstore.OneLine(c.Subject))
+	if text := contextstore.OneLine(trailers.ReplaceAllString(c.Body, "")); body && text != "" {
+		fmt.Fprintf(sb, "    %s\n", contextstore.Truncate(text, maxBodyRunes))
 	}
 }
 

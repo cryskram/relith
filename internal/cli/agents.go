@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,20 +44,19 @@ func forEachAgent(name string, do func(agent) error) error {
 	}
 	if matched == 0 {
 		if name != "" {
-			return fmt.Errorf("unknown agent %q (supported: opencode, cursor, code)", name)
+			return fmt.Errorf("unknown agent %q (supported: %s)", name, agentNames())
 		}
-		return errors.New("no supported agent found; pass --agent=opencode, cursor, or code to choose one")
+		return fmt.Errorf("no supported agent found; choose one with --agent (supported: %s)", agentNames())
 	}
 	return errors.Join(errs...)
 }
 
 func agents(home string) []agent {
-	cursorConfig := filepath.Join(home, ".cursor", "mcp.json")
 	opencodeDir := filepath.Join(home, ".config", "opencode")
 	// Releases up to v0.7 wrote here, where Claude Code does not look.
 	oldClaudeConfig := filepath.Join(home, ".config", "claude", "mcp.json")
 
-	return []agent{
+	all := []agent{
 		{
 			name:      "opencode",
 			installed: func() bool { return exists(opencodeDir) || onPath("opencode") },
@@ -80,36 +80,79 @@ func agents(home string) []agent {
 			},
 		},
 		{
-			name:      "cursor",
-			installed: func() bool { return exists(filepath.Dir(cursorConfig)) },
-			install: func(mcpBin string) error {
-				server := map[string]any{"command": mcpBin, "args": []string{}}
-				return editJSON(cursorConfig, "mcpServers", server, func(config map[string]any) {
-					object(config, "mcpServers")["relith"] = server
-				})
-			},
-			uninstall: func() error {
-				return editExistingJSON(cursorConfig, func(config map[string]any) { removeServer(config, "mcpServers") })
-			},
-		},
-		{
 			name:      "code",
 			installed: func() bool { return onPath("claude") },
 			install: func(mcpBin string) error {
 				// add refuses to replace an entry, which may point to an old path.
-				_ = runClaude("mcp", "remove", "--scope", "user", "relith")
-				if err := runClaude("mcp", "add", "--scope", "user", "relith", "--", mcpBin); err != nil {
+				_ = run("claude", "mcp", "remove", "--scope", "user", "relith")
+				if err := run("claude", "mcp", "add", "--scope", "user", "relith", "--", mcpBin); err != nil {
 					return err
 				}
-				return editExistingJSON(oldClaudeConfig, func(config map[string]any) { removeServer(config, "mcpServers") })
+				return errors.Join(
+					installHooks(claudeSettings(home), mcpBin),
+					editExistingJSON(oldClaudeConfig, func(config map[string]any) { removeServer(config, "mcpServers") }))
 			},
 			uninstall: func() error {
-				err := runClaude("mcp", "remove", "--scope", "user", "relith")
+				err := run("claude", "mcp", "remove", "--scope", "user", "relith")
 				if err != nil && strings.Contains(err.Error(), "No MCP server named") {
 					err = nil
 				}
-				return errors.Join(err, editExistingJSON(oldClaudeConfig, func(config map[string]any) { removeServer(config, "mcpServers") }))
+				return errors.Join(err,
+					editExistingJSON(claudeSettings(home), removeHooks),
+					editExistingJSON(oldClaudeConfig, func(config map[string]any) { removeServer(config, "mcpServers") }))
 			},
+		},
+		{
+			name:      "codex",
+			installed: func() bool { return onPath("codex") },
+			install: func(mcpBin string) error {
+				_ = run("codex", "mcp", "remove", "relith") // may point to an old path
+				return run("codex", "mcp", "add", "relith", "--", mcpBin)
+			},
+			uninstall: func() error {
+				err := run("codex", "mcp", "remove", "relith")
+				if err != nil && strings.Contains(err.Error(), "No MCP server named") {
+					err = nil
+				}
+				return err
+			},
+		},
+	}
+	return append(all,
+		jsonAgent("cursor", filepath.Join(home, ".cursor"), "mcp.json", nil),
+		jsonAgent("gemini", filepath.Join(home, ".gemini"), "settings.json", nil),
+		jsonAgent("windsurf", filepath.Join(home, ".codeium", "windsurf"), "mcp_config.json", nil),
+		jsonAgent("copilot", filepath.Join(home, ".copilot"), "mcp-config.json", map[string]any{"type": "local", "tools": []string{"*"}}),
+		jsonAgent("kiro", filepath.Join(home, ".kiro"), filepath.Join("settings", "mcp.json"), nil),
+		jsonAgent("pi", filepath.Join(home, ".pi", "agent"), "mcp.json", nil),
+	)
+}
+
+func agentNames() string {
+	var names []string
+	for _, a := range agents("") {
+		names = append(names, a.name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// jsonAgent is an agent that lists its servers under mcpServers in a file in
+// dir, which exists if the agent is installed. extra holds fields that only
+// this agent wants.
+func jsonAgent(name, dir, file string, extra map[string]any) agent {
+	config := filepath.Join(dir, file)
+	return agent{
+		name:      name,
+		installed: func() bool { return exists(dir) },
+		install: func(mcpBin string) error {
+			server := map[string]any{"command": mcpBin, "args": []string{}}
+			maps.Copy(server, extra)
+			return editJSON(config, "mcpServers", server, func(config map[string]any) {
+				object(config, "mcpServers")["relith"] = server
+			})
+		},
+		uninstall: func() error {
+			return editExistingJSON(config, func(config map[string]any) { removeServer(config, "mcpServers") })
 		},
 	}
 }
@@ -131,10 +174,10 @@ func onPath(command string) bool {
 	return err == nil
 }
 
-func runClaude(args ...string) error {
-	out, err := exec.Command("claude", args...).CombinedOutput()
+func run(command string, args ...string) error {
+	out, err := exec.Command(command, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("claude %s: %w: %s", strings.Join(args, " "), err, bytes.TrimSpace(out))
+		return fmt.Errorf("%s %s: %w: %s", command, strings.Join(args, " "), err, bytes.TrimSpace(out))
 	}
 	return nil
 }

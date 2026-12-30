@@ -322,6 +322,39 @@ func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs
 	return entries, left, nil
 }
 
+// Recent returns the active notes of a repository changed last, and how many
+// there are in all.
+func (s *Store) Recent(ctx context.Context, repoID int64, limit int) (entries []Entry, total int, err error) {
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM context_entries WHERE repo_id = ? AND status = 'active'`, repoID).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count context entries: %w", err)
+	}
+	entries, err = s.query(ctx, `
+		SELECT `+entryColumns+`
+		FROM context_entries e
+		JOIN repositories r ON r.id = e.repo_id
+		WHERE e.repo_id = ? AND e.status = 'active'
+		ORDER BY e.updated_at DESC, e.id DESC LIMIT ?`, repoID, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list context entries: %w", err)
+	}
+	return entries, total, nil
+}
+
+// OnFile returns the active notes on exactly this file, the latest first.
+func (s *Store) OnFile(ctx context.Context, repoID int64, relPath string) ([]Entry, error) {
+	entries, err := s.query(ctx, `
+		SELECT `+entryColumns+`
+		FROM context_entries e
+		JOIN repositories r ON r.id = e.repo_id
+		WHERE e.repo_id = ? AND e.path = ? AND e.status = 'active'
+		ORDER BY e.updated_at DESC, e.id DESC`, repoID, filepath.ToSlash(relPath))
+	if err != nil {
+		return nil, fmt.Errorf("list context entries of file: %w", err)
+	}
+	return entries, nil
+}
+
 // attached returns notes whose path relates to one of the documents, files f in
 // the condition, as described.
 func (s *Store) attached(ctx context.Context, docIDs []int64, condition string) ([]Entry, error) {
