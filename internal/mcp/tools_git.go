@@ -60,8 +60,12 @@ func (s *Server) handleGetHistory(ctx context.Context, params map[string]any) Ca
 		return s.textContent("No commits" + of + ".")
 	}
 	var sb strings.Builder
-	sb.WriteString(plural(total, "commit", "commits") + of)
-	writeCut(&sb, len(commits), total)
+	if total < 0 {
+		fmt.Fprintf(&sb, "Latest %s%s, too many to count:\n", plural(len(commits), "commit", "commits"), of)
+	} else {
+		sb.WriteString(plural(total, "commit", "commits") + of)
+		writeCut(&sb, len(commits), total)
+	}
 	for i, c := range commits {
 		writeCommit(&sb, c, path != "" && i < maxBodies)
 	}

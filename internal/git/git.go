@@ -2,12 +2,14 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Commit is an entry of the history. Date is a day, in the author's time zone.
@@ -45,7 +47,12 @@ func Head(ctx context.Context, workdir string) (string, error) {
 	return strings.TrimSpace(out), err
 }
 
-// Log returns the latest commits, newest first, and how many there are in all.
+// countTimeout bounds how long Log counts commits, which takes minutes for a
+// file in a very long history.
+var countTimeout = 2 * time.Second
+
+// Log returns the latest commits, newest first, and how many there are in all,
+// or -1 if counting them takes too long.
 // A path limits both to a file, followed across renames, or a directory.
 func Log(ctx context.Context, workdir, path string, limit int) (commits []Commit, total int, err error) {
 	target := []string{"--"}
@@ -59,7 +66,12 @@ func Log(ctx context.Context, workdir, path string, limit int) (commits []Commit
 	if err != nil || len(commits) < limit {
 		return commits, len(commits), err
 	}
-	hashes, err := run(ctx, workdir, append([]string{"log", "--pretty=tformat:%h"}, target...)...)
+	countCtx, cancel := context.WithTimeout(ctx, countTimeout)
+	defer cancel()
+	hashes, err := run(countCtx, workdir, append([]string{"log", "--pretty=tformat:%h"}, target...)...)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return commits, -1, nil
+	}
 	return commits, strings.Count(hashes, "\n"), err
 }
 
