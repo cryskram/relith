@@ -2,9 +2,11 @@ package watcher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,9 @@ import (
 	"github.com/cryskram/relith/internal/config"
 	"github.com/cryskram/relith/internal/indexer"
 )
+
+// everything stands for a change of any file.
+const everything = "."
 
 type Watcher struct {
 	fsWatcher *fsnotify.Watcher
@@ -105,6 +110,9 @@ func (w *Watcher) loop(ctx context.Context) {
 				return
 			}
 			w.logger.Error("watcher error", "err", err)
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				w.debouncer.Add(everything)
+			}
 
 		case <-ctx.Done():
 			return
@@ -125,6 +133,9 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 		return
 	}
 
+	if event.Has(fsnotify.Rename) {
+		w.forgetTree(event.Name)
+	}
 	if event.Has(fsnotify.Create) {
 		info, err := os.Stat(event.Name)
 		if err == nil && info.IsDir() {
@@ -142,8 +153,8 @@ func (w *Watcher) handleEvent(event fsnotify.Event) {
 func (w *Watcher) handleChanges(paths []string) {
 	ctx := context.Background()
 	for _, relPath := range paths {
-		if filepath.Base(relPath) == ".gitignore" {
-			w.reindexAfterIgnoreChange(ctx)
+		if relPath == everything || filepath.Base(relPath) == ".gitignore" {
+			w.reindex(ctx)
 			return
 		}
 	}
@@ -151,6 +162,17 @@ func (w *Watcher) handleChanges(paths []string) {
 	w.logger.Debug("files changed", "count", len(paths))
 	if err := w.indexer.IndexFiles(ctx, w.repoID, w.repoPath, paths); err != nil {
 		w.logger.Error("index changes", "err", err)
+	}
+}
+
+// forgetTree stops watching what was below a directory that has been renamed.
+// The system keeps watching it but reports its old path, and adding it again
+// under the new one has no effect while that lasts.
+func (w *Watcher) forgetTree(dir string) {
+	for _, path := range w.fsWatcher.WatchList() {
+		if path == dir || strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			_ = w.fsWatcher.Remove(path) // gone if the directory was deleted
+		}
 	}
 }
 
@@ -219,7 +241,9 @@ func (w *Watcher) ignoreMatcher() *indexer.RepoIgnoreMatcher {
 	return w.ignore
 }
 
-func (w *Watcher) reindexAfterIgnoreChange(ctx context.Context) {
+// reindex looks at the whole repository, after ignore rules changed or events
+// were lost.
+func (w *Watcher) reindex(ctx context.Context) {
 	matcher, err := indexer.NewRepoIgnoreMatcher(w.repoPath)
 	if err != nil {
 		w.logger.Error("reload ignore rules", "err", err)
@@ -232,6 +256,6 @@ func (w *Watcher) reindexAfterIgnoreChange(ctx context.Context) {
 		w.logger.Warn("refresh watched directories", "err", err)
 	}
 	if _, err := w.indexer.IndexRepo(ctx, w.repoPath, w.repoID); err != nil {
-		w.logger.Error("reindex after ignore rules changed", "err", err)
+		w.logger.Error("reindex repository", "err", err)
 	}
 }
