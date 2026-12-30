@@ -3,6 +3,7 @@
 package contextstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -60,7 +61,10 @@ type Entry struct {
 	Relevance float64   `json:"relevance,omitempty"`
 }
 
+// SaveRequest describes a new note or, with an ID, changes to an existing one:
+// fields left empty then keep their value.
 type SaveRequest struct {
+	ID      int64
 	RepoID  int64
 	Kind    string
 	Title   string
@@ -78,7 +82,21 @@ func New(database *sql.DB) *Store {
 	return &Store{db: database}
 }
 
+// Save stores a note and ties it to its file as it is now. Updating a note thus
+// also confirms it.
 func (s *Store) Save(ctx context.Context, req SaveRequest) (Entry, error) {
+	var previous Entry
+	if req.ID != 0 {
+		var err error
+		if previous, err = s.get(ctx, req.RepoID, req.ID); err != nil {
+			return Entry{}, err
+		}
+		req.Kind = cmp.Or(req.Kind, previous.Kind)
+		req.Title = cmp.Or(req.Title, previous.Title)
+		req.Content = cmp.Or(req.Content, previous.Content)
+		req.Path = cmp.Or(req.Path, previous.Path)
+		req.Source = cmp.Or(req.Source, previous.Source)
+	}
 	if err := normalizeAndValidate(&req); err != nil {
 		return Entry{}, err
 	}
@@ -86,6 +104,9 @@ func (s *Store) Save(ctx context.Context, req SaveRequest) (Entry, error) {
 	fileHash, commit, err := s.anchor(ctx, req.RepoID, req.Path)
 	if err != nil {
 		return Entry{}, err
+	}
+	if req.ID != 0 {
+		return s.update(ctx, req, previous, fileHash, commit)
 	}
 	var id int64
 	if err := s.db.QueryRowContext(ctx, `
@@ -97,6 +118,24 @@ func (s *Store) Save(ctx context.Context, req SaveRequest) (Entry, error) {
 		return Entry{}, fmt.Errorf("save context entry: %w", err)
 	}
 	return s.get(ctx, req.RepoID, id)
+}
+
+func (s *Store) update(ctx context.Context, req SaveRequest, previous Entry, fileHash, commit string) (Entry, error) {
+	// Rewording a note about a deleted file must not make it look current.
+	keepAnchor := fileHash == "" && req.Path == previous.Path
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE context_entries
+		SET kind = ?, title = ?, content = ?, path = ?, source = ?, author = ?,
+			file_hash = CASE WHEN ? THEN file_hash ELSE ? END,
+			commit_hash = CASE WHEN ? THEN commit_hash ELSE ? END,
+			updated_at = CURRENT_TIMESTAMP
+		WHERE repo_id = ? AND id = ? AND status = 'active'`,
+		req.Kind, req.Title, req.Content, req.Path, req.Source, req.Author,
+		keepAnchor, fileHash, keepAnchor, commit, req.RepoID, req.ID,
+	); err != nil {
+		return Entry{}, fmt.Errorf("update context entry: %w", err)
+	}
+	return s.get(ctx, req.RepoID, req.ID)
 }
 
 // anchor describes the indexed file at relPath as it is now: its hash, and the

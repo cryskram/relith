@@ -71,7 +71,7 @@ Plain words are matched as prefixes and all must occur. Uppercase `AND`, `OR`, `
 
 ## Notes
 
-Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale.
+Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale. Updating a note records the file anew.
 
 ## Sharing the database
 

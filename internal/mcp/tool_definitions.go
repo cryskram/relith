@@ -50,27 +50,28 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "save_context",
-			Description: "Persist a curated, repo-scoped decision, convention, gotcha, or fact so other Relith clients can retrieve it. Include provenance when known; never save secrets or unverified assumptions.",
+			Description: "Persist a curated, repo-scoped decision, convention, gotcha, or fact so other Relith clients can retrieve it. Include provenance when known; never save secrets or unverified assumptions. With the id of an existing note, updates it instead: fields you leave out keep their value, and the note counts as checked against the current file, which clears its stale mark.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
 					"repo_name": {"type": "string", "description": "Repository this note belongs to"},
-					"kind": {"type": "string", "enum": ["decision", "convention", "gotcha", "fact"]},
-					"title": {"type": "string", "description": "Short, searchable title (maximum 200 characters)"},
-					"content": {"type": "string", "description": "The durable note (maximum 8192 bytes)"},
+					"id": {"type": "integer", "description": "Note to update; leave out to save a new one"},
+					"kind": {"type": "string", "enum": ["decision", "convention", "gotcha", "fact"], "description": "Required for a new note"},
+					"title": {"type": "string", "description": "Short, searchable title (maximum 200 characters); required for a new note"},
+					"content": {"type": "string", "description": "The durable note (maximum 8192 bytes); required for a new note"},
 					"path": {"type": "string", "description": "Optional repository-relative file or directory path"},
 					"source": {"type": "string", "description": "Optional evidence such as a file:line range, commit, or user confirmation"}
 				},
-				"required": ["repo_name", "kind", "title", "content"]
+				"required": ["repo_name"]
 			}`),
 			Annotations: &ToolAnnotations{
-				ReadOnlyHint: boolHint(false), DestructiveHint: boolHint(false),
+				ReadOnlyHint: boolHint(false), DestructiveHint: boolHint(true),
 				IdempotentHint: boolHint(false), OpenWorldHint: boolHint(false),
 			},
 		},
 		{
 			Name:        "search_context",
-			Description: "Search active, explicitly saved context notes for one repository. Results include author, source, path, and timestamps; search is lexical, not semantic.",
+			Description: "Search active, explicitly saved context notes for one repository. Results include author, source, path, timestamps, and, under stale, whether the file changed since the note was saved; search is lexical, not semantic.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {

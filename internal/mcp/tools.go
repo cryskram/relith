@@ -442,8 +442,16 @@ func (s *Server) handleSaveContext(ctx context.Context, params map[string]any) C
 	kind := strParam(params, "kind")
 	title := strParam(params, "title")
 	content := strParam(params, "content")
-	if repoName == "" || kind == "" || title == "" || content == "" {
-		return s.errorContent("repo_name, kind, title, and content are required")
+	id := intParam(params, "id", 0)
+	// Taking a bad id for a missing one would save a duplicate.
+	if params["id"] != nil && id == 0 {
+		return s.errorContent("id must be a positive integer; leave it out to save a new note")
+	}
+	if repoName == "" {
+		return s.errorContent("repo_name is required")
+	}
+	if id == 0 && (kind == "" || title == "" || content == "") {
+		return s.errorContent("kind, title, and content are required for a new note")
 	}
 
 	repo, err := s.findRepo(ctx, repoName)
@@ -451,6 +459,7 @@ func (s *Server) handleSaveContext(ctx context.Context, params map[string]any) C
 		return s.errorContent(err.Error())
 	}
 	entry, err := s.contextStore.Save(ctx, contextstore.SaveRequest{
+		ID:      int64(id),
 		RepoID:  repo.ID,
 		Kind:    kind,
 		Title:   title,

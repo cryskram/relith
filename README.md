@@ -160,9 +160,12 @@ Relith can persist curated, repo-scoped notes that every MCP client using the sa
 
 ```text
 save_context(repo_name, kind, title, content, path?, source?)
+save_context(repo_name, id, ...)        # update a note
 search_context(repo_name, query, max_results?)
 archive_context(repo_name, id)
 ```
+
+A note on an indexed file says when that file has changed since. Updating a note with its `id` changes only the fields you pass and ties it to the file as it is now; the `id` alone confirms that it still holds.
 
 Entries record the MCP client name as author and preserve optional source/path references. Saving is explicit; archived entries stay in the database but are excluded from search. Do not store credentials, secrets, or unverified assumptions. This v0.8 search is lexical, not semantic.
 
