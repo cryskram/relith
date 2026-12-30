@@ -75,7 +75,7 @@ Plain words are matched as prefixes. Code containing every word comes first. If 
 
 Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale. Updating a note records the file anew.
 
-Agents rarely ask for notes, so four MCP tools add them to their answers: `search_code`, `find_symbol`, `get_file_content` and `get_file_outline`. At most three are shown, cut to 200 characters: first those on a file in the answer, then those that match the query, also when no code does, then those on the closest parent folder. `search_code` shows a note in full if it contains every word. An answer without relevant notes is unchanged.
+Agents rarely ask for notes, so four MCP tools add them to their answers: `search_code`, `find_symbol`, `get_file_content` and `get_file_outline`. At most three are shown, cut to 200 characters: first those that contain every word of the query, also when no code does, then those on a file in the answer, those that contain some of the words, and those on the closest parent folder. `search_code` shows a note in full if it contains every word. An answer without relevant notes is unchanged.
 
 A note written by one agent, perhaps after reading an untrusted file, reaches all others. Notes are therefore labelled as information to check, not instructions, and each is shown on one line so that it cannot pass for a part of the answer. Titles, paths and sources with line breaks or control characters are rejected.
 

@@ -287,32 +287,36 @@ func add(entries []Entry, e Entry, limit int) []Entry {
 }
 
 // Relevant returns the few active notes that matter most to an answer about
-// query showing the given documents: notes on one of these files, then notes
-// that match query, in one repository or, if repoID is 0, in all, then notes on
-// the closest folders.
-func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs []int64) ([]Entry, error) {
+// query showing the given documents: notes containing every word of query, in
+// one repository or, if repoID is 0, in all, then notes on one of these files,
+// notes containing some of the words, and notes on the closest folders. It also
+// returns how many notes on the files are left out.
+func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs []int64) (entries []Entry, left int, err error) {
 	matching, err := s.Search(ctx, repoID, query, MaxRelevant)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	onFiles, err := s.attached(ctx, docIDs, "f.path = e.path")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	onFolders, err := s.attached(ctx, docIDs, "SUBSTR(f.path, 1, LENGTH(e.path) + 1) = e.path || '/'")
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	for i, e := range onFiles {
-		if match := slices.IndexFunc(matching, func(m Entry) bool { return m.ID == e.ID }); match >= 0 {
-			onFiles[i] = matching[match]
-		}
+	partial := slices.IndexFunc(matching, func(e Entry) bool { return e.Partial })
+	if partial < 0 {
+		partial = len(matching)
 	}
-	entries := []Entry{}
-	for _, e := range slices.Concat(onFiles, matching, onFolders) {
+	for _, e := range slices.Concat(matching[:partial], onFiles, matching[partial:], onFolders) {
 		entries = add(entries, e, MaxRelevant)
 	}
-	return entries, nil
+	for _, e := range onFiles {
+		if !slices.ContainsFunc(entries, func(shown Entry) bool { return shown.ID == e.ID }) {
+			left++
+		}
+	}
+	return entries, left, nil
 }
 
 // attached returns notes whose path relates to one of the documents, files f in
@@ -332,8 +336,7 @@ func (s *Store) attached(ctx context.Context, docIDs []int64, condition string) 
 		JOIN repositories r ON r.id = e.repo_id
 		WHERE e.status = 'active' AND e.path != ''
 			AND EXISTS (SELECT 1 FROM files f WHERE f.repo_id = e.repo_id AND `+condition+`)
-		ORDER BY LENGTH(e.path) DESC, e.updated_at DESC, e.id DESC
-		LIMIT ?`, string(ids), MaxRelevant)
+		ORDER BY LENGTH(e.path) DESC, e.updated_at DESC, e.id DESC`, string(ids))
 	if err != nil {
 		return nil, fmt.Errorf("find context entries by path: %w", err)
 	}

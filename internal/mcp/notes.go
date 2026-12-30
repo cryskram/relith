@@ -25,10 +25,10 @@ func (s *Server) notes(ctx context.Context, repoID int64, query string, docIDs .
 // notes containing every word of query are not cut. The answer is worth more
 // than its notes, so a failure is only logged.
 func (s *Server) writeNotes(ctx context.Context, repoID int64, query string, docIDs []int64, full bool) string {
-	entries, err := s.contextStore.Relevant(ctx, repoID, query, docIDs)
+	entries, left, err := s.contextStore.Relevant(ctx, repoID, query, docIDs)
 	if err != nil && query != "" {
 		// A query for a column that notes do not have. Notes on the files remain.
-		entries, err = s.contextStore.Relevant(ctx, repoID, "", docIDs)
+		entries, left, err = s.contextStore.Relevant(ctx, repoID, "", docIDs)
 	}
 	if err != nil {
 		s.logger.Warn("find notes", "err", err)
@@ -41,6 +41,9 @@ func (s *Server) writeNotes(ctx context.Context, repoID int64, query string, doc
 	sb.WriteString("\n" + notesHeading + "\n")
 	for _, e := range entries {
 		sb.WriteString("- " + noteLine(e, full && e.Matched && !e.Partial) + "\n")
+	}
+	if left > 0 {
+		fmt.Fprintf(&sb, "(%s on these files; search_code finds them by their words)\n", plural(left, "more note", "more notes"))
 	}
 	return sb.String()
 }
