@@ -3,10 +3,6 @@ INSERT INTO refs (doc_id, name, line, col)
 VALUES (?, ?, ?, ?)
 RETURNING *;
 
--- name: DeleteRefsByDoc :exec
-DELETE FROM refs
-WHERE doc_id = ?;
-
 -- name: FindRefs :many
 SELECT refs.*, d.path, d.repo_id, r.name AS repo_name
 FROM refs

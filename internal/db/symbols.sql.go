@@ -43,16 +43,6 @@ func (q *Queries) CreateSymbol(ctx context.Context, arg CreateSymbolParams) (Sym
 	return i, err
 }
 
-const deleteSymbolsByDoc = `-- name: DeleteSymbolsByDoc :exec
-DELETE FROM symbols
-WHERE doc_id = ?
-`
-
-func (q *Queries) DeleteSymbolsByDoc(ctx context.Context, docID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteSymbolsByDoc, docID)
-	return err
-}
-
 const findSymbols = `-- name: FindSymbols :many
 SELECT s.id, s.doc_id, s.name, s.kind, s.line, s.col, d.path, d.repo_id, r.name AS repo_name, r.path AS repo_path
 FROM symbols s

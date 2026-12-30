@@ -40,16 +40,6 @@ func (q *Queries) CreateRef(ctx context.Context, arg CreateRefParams) (Ref, erro
 	return i, err
 }
 
-const deleteRefsByDoc = `-- name: DeleteRefsByDoc :exec
-DELETE FROM refs
-WHERE doc_id = ?
-`
-
-func (q *Queries) DeleteRefsByDoc(ctx context.Context, docID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteRefsByDoc, docID)
-	return err
-}
-
 const findRefs = `-- name: FindRefs :many
 SELECT refs.id, refs.doc_id, refs.name, refs.line, refs.col, d.path, d.repo_id, r.name AS repo_name
 FROM refs

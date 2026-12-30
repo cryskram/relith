@@ -15,9 +15,6 @@ type Querier interface {
 	CreateRef(ctx context.Context, arg CreateRefParams) (Ref, error)
 	CreateRepo(ctx context.Context, arg CreateRepoParams) (Repository, error)
 	CreateSymbol(ctx context.Context, arg CreateSymbolParams) (Symbol, error)
-	DeleteChunksByDoc(ctx context.Context, docID int64) error
-	DeleteRefsByDoc(ctx context.Context, docID int64) error
-	DeleteSymbolsByDoc(ctx context.Context, docID int64) error
 	FindRefs(ctx context.Context, arg FindRefsParams) ([]FindRefsRow, error)
 	FindSymbols(ctx context.Context, arg FindSymbolsParams) ([]FindSymbolsRow, error)
 	GetDocument(ctx context.Context, id int64) (Document, error)

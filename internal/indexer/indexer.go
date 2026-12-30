@@ -298,11 +298,14 @@ func (idx *Indexer) syncFile(ctx context.Context, repoID int64, relPath, fullPat
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	docID, created, err := writeFile(ctx, tx, repoID, file)
+	docID, created, err := writeDocument(ctx, tx, repoID, file)
 	if err != nil {
 		return 0, fileUnchanged, err
 	}
 	if file.action == actionWrite {
+		if err := replaceContents(ctx, tx, []int64{docID}, []preparedFile{file}); err != nil {
+			return 0, fileUnchanged, err
+		}
 		change = fileUpdated
 		params := db.UpdateRepoFileCountParams{ID: repoID}
 		if created {
@@ -351,7 +354,8 @@ func fastHash(content []byte) string {
 	return fmt.Sprintf("%016x", h.Sum(nil))
 }
 
-const indexBatchSize = 500
+// A batch is one transaction, so its size decides how long other processes wait.
+const indexBatchSize = 100
 
 type fileAction int
 
@@ -436,17 +440,27 @@ func (idx *Indexer) writeBatch(ctx context.Context, repoID int64, files []prepar
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var docIDs []int64
+	var changed []preparedFile
 	for _, file := range files {
-		if _, _, err := writeFile(ctx, tx, repoID, file); err != nil {
+		docID, _, err := writeDocument(ctx, tx, repoID, file)
+		if err != nil {
 			return err
 		}
+		if file.action == actionWrite {
+			docIDs = append(docIDs, docID)
+			changed = append(changed, file)
+		}
+	}
+	if err := replaceContents(ctx, tx, docIDs, changed); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
 
-// writeFile stores one prepared file. It looks the document up again because
-// another process may have indexed it since it was read.
-func writeFile(ctx context.Context, tx *sql.Tx, repoID int64, file preparedFile) (docID int64, created bool, err error) {
+// writeDocument stores what documents holds about a prepared file. It looks the
+// document up again because another process may have indexed it since it was read.
+func writeDocument(ctx context.Context, tx *sql.Tx, repoID int64, file preparedFile) (docID int64, created bool, err error) {
 	q := db.New(tx)
 	existing, err := q.GetDocumentByPath(ctx, db.GetDocumentByPathParams{RepoID: repoID, Path: file.path})
 	created = errors.Is(err, sql.ErrNoRows)
@@ -475,52 +489,79 @@ func writeFile(ctx context.Context, tx *sql.Tx, repoID int64, file preparedFile)
 			MimeType: mimeType, Language: language,
 		})
 	} else {
-		err = errors.Join(
-			q.UpdateDocument(ctx, db.UpdateDocumentParams{
-				ID: existing.ID, Size: file.size, Hash: file.hash, ModTime: file.modTime,
-				MimeType: mimeType, Language: language,
-			}),
-			q.DeleteChunksByDoc(ctx, existing.ID),
-			q.DeleteSymbolsByDoc(ctx, existing.ID),
-			q.DeleteRefsByDoc(ctx, existing.ID),
-		)
+		err = q.UpdateDocument(ctx, db.UpdateDocumentParams{
+			ID: existing.ID, Size: file.size, Hash: file.hash, ModTime: file.modTime,
+			MimeType: mimeType, Language: language,
+		})
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("write document %s: %w", file.path, err)
 	}
-
-	if err := insertContents(ctx, tx, existing.ID, file); err != nil {
-		return 0, false, fmt.Errorf("write contents of %s: %w", file.path, err)
-	}
 	return existing.ID, created, nil
 }
 
-// insertContents stores chunks, symbols and refs. The chunker counts lines and
+// replaceContents stores the chunks, symbols and refs of files, whose documents
+// are docIDs, in place of those stored before. The chunker counts lines and
 // columns from zero; the database, like editors, counts from one.
-func insertContents(ctx context.Context, tx *sql.Tx, docID int64, file preparedFile) error {
-	var symbols []chunker.Symbol
-	for _, c := range file.chunks {
-		symbols = append(symbols, c.Symbols...)
+//
+// It goes table by table, not file by file: SQLite writes the pending part of the
+// full-text index to disk at each statement here, and whenever chunk ids go
+// back, as they do from an insert to the delete for the next file. Every such
+// part has to be merged again later. Chunks that are the same as before stay, so
+// that the full-text index is left alone when a migration has all files re-read.
+func replaceContents(ctx context.Context, tx *sql.Tx, docIDs []int64, files []preparedFile) error {
+	var rechunked []int64
+	var chunks, symbols, refs [][]any
+	for i, file := range files {
+		stored, err := db.New(tx).ListChunks(ctx, docIDs[i])
+		if err != nil {
+			return fmt.Errorf("list chunks: %w", err)
+		}
+		same := slices.EqualFunc(stored, file.chunks, func(a db.Chunk, b chunker.Chunk) bool {
+			return a.ChunkIndex == int64(b.Index) && a.StartLine == int64(b.StartLine+1) && a.Content == b.Content
+		})
+		if !same {
+			rechunked = append(rechunked, docIDs[i])
+		}
+		for _, c := range file.chunks {
+			if !same {
+				chunks = append(chunks, []any{docIDs[i], c.Index, c.Content, c.StartLine + 1})
+			}
+			for _, s := range c.Symbols {
+				symbols = append(symbols, []any{docIDs[i], s.Name, s.Kind, s.Line + 1, s.Col + 1})
+			}
+		}
+		for _, r := range file.refs {
+			refs = append(refs, []any{docIDs[i], r.Name, r.Line + 1, r.Col + 1})
+		}
 	}
-	return errors.Join(
-		batchExec(ctx, tx, "INSERT INTO chunks (doc_id, chunk_index, content, start_line) VALUES ", 4, len(file.chunks),
-			func(i int) []any {
-				c := file.chunks[i]
-				return []any{docID, c.Index, c.Content, c.StartLine + 1}
-			}),
-		batchExec(ctx, tx, "INSERT INTO symbols (doc_id, name, kind, line, col) VALUES ", 5, len(symbols),
-			func(i int) []any {
-				s := symbols[i]
-				return []any{docID, s.Name, s.Kind, s.Line + 1, s.Col + 1}
-			}),
-		batchExec(ctx, tx, "INSERT INTO refs (doc_id, name, line, col) VALUES ", 4, len(file.refs),
-			func(i int) []any {
-				r := file.refs[i]
-				return []any{docID, r.Name, r.Line + 1, r.Col + 1}
-			}),
-	)
+	if err := deleteRows(ctx, tx, rechunked, "chunks WHERE doc_id"); err != nil {
+		return err
+	}
+	if err := deleteRows(ctx, tx, docIDs, "symbols WHERE doc_id", "refs WHERE doc_id"); err != nil {
+		return err
+	}
+	for _, table := range []struct {
+		prefix string
+		rows   [][]any
+	}{
+		{"INSERT INTO chunks (doc_id, chunk_index, content, start_line) VALUES ", chunks},
+		{"INSERT INTO symbols (doc_id, name, kind, line, col) VALUES ", symbols},
+		{"INSERT INTO refs (doc_id, name, line, col) VALUES ", refs},
+	} {
+		if len(table.rows) == 0 {
+			continue
+		}
+		err := batchExec(ctx, tx, table.prefix, len(table.rows[0]), len(table.rows), func(i int) []any { return table.rows[i] })
+		if err != nil {
+			return fmt.Errorf("write file contents: %w", err)
+		}
+	}
+	return nil
 }
 
+// The time the driver takes to bind parameters grows with the square of their
+// number; SQLite itself would allow more.
 const maxSQLiteParams = 999
 
 // batchExec appends n rows of placeholders to prefix, split over as many

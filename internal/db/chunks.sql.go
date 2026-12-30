@@ -46,16 +46,6 @@ func (q *Queries) CreateChunk(ctx context.Context, arg CreateChunkParams) (Chunk
 	return i, err
 }
 
-const deleteChunksByDoc = `-- name: DeleteChunksByDoc :exec
-DELETE FROM chunks
-WHERE doc_id = ?
-`
-
-func (q *Queries) DeleteChunksByDoc(ctx context.Context, docID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteChunksByDoc, docID)
-	return err
-}
-
 const listChunks = `-- name: ListChunks :many
 SELECT id, doc_id, chunk_index, content, start_line FROM chunks
 WHERE doc_id = ?

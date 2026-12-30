@@ -3,10 +3,6 @@ INSERT INTO symbols (doc_id, name, kind, line, col)
 VALUES (?, ?, ?, ?, ?)
 RETURNING *;
 
--- name: DeleteSymbolsByDoc :exec
-DELETE FROM symbols
-WHERE doc_id = ?;
-
 -- name: FindSymbols :many
 SELECT s.*, d.path, d.repo_id, r.name AS repo_name, r.path AS repo_path
 FROM symbols s

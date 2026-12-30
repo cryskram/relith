@@ -46,7 +46,7 @@ The schema is defined in [`sql/migrations`](sql/migrations) and the queries in [
 1. **Walk.** Skip what `.gitignore` files exclude, dependency directories, media, lockfiles, source maps and other build artifacts, symlinks, and files above `indexer.max_file_size`. Folders named `build`, `bin`, `vendor` and the like are skipped only outside git repositories, or when a package manager filled them: elsewhere `.gitignore` already says which are output, and the rest is code.
 2. **Compare.** A file whose size and modification time match is skipped without reading it. Otherwise its content hash decides.
 3. **Chunk.** Changed files are split into declarations, and references are extracted.
-4. **Store.** Batches of 500 files are written while the next batch is being read.
+4. **Store.** Batches of 100 files are written while the next batch is being read, table by table to spare the full-text index. Chunks equal to the stored ones are kept, which makes re-reading every file after a migration much cheaper.
 5. **Clean up.** Documents without a file on disk are deleted. If the walk finds nothing at all, indexing fails instead: the directory is probably not mounted.
 6. **Build the graph**, unless nothing changed.
 
