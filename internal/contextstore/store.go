@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 const (
 	DefaultSearchLimit = 5
 	MaxSearchLimit     = 20
+	MaxRelevant        = 3
 	MaxTitleRunes      = 200
 	MaxContentBytes    = 8 * 1024
 	MaxPathBytes       = 1024
@@ -264,6 +266,45 @@ func (s *Store) Search(ctx context.Context, repoID int64, query string, limit in
 		LIMIT ?`, matchQuery, repoID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search context entries: %w", err)
+	}
+	return entries, nil
+}
+
+// Relevant returns the few active notes that matter most to an answer showing
+// the given documents: notes on one of these files, then notes in their
+// repositories that match query, if any, then notes on the closest folders.
+func (s *Store) Relevant(ctx context.Context, query string, docIDs []int64) ([]Entry, error) {
+	matchQuery := search.BuildMatchQuery(query)
+	if matchQuery == "" {
+		matchQuery = `""` // matches nothing
+	}
+	ids, err := json.Marshal(docIDs)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := s.query(ctx, `
+		WITH files AS (
+			SELECT repo_id, REPLACE(path, '\', '/') AS path
+			FROM documents WHERE id IN (SELECT value FROM json_each(?))
+		), ranked AS (
+			SELECT id, CASE
+				WHEN EXISTS (SELECT 1 FROM files f WHERE f.repo_id = n.repo_id AND f.path = n.path) THEN 1
+				WHEN id IN (SELECT rowid FROM context_entries_fts WHERE context_entries_fts MATCH ?) THEN 2
+				WHEN EXISTS (SELECT 1 FROM files f WHERE f.repo_id = n.repo_id
+					AND SUBSTR(f.path, 1, LENGTH(n.path) + 1) = n.path || '/') THEN 3
+			END AS place
+			FROM context_entries n
+			WHERE status = 'active' AND repo_id IN (SELECT repo_id FROM files)
+		)
+		SELECT `+entryColumns+`, 0
+		FROM ranked
+		JOIN context_entries e ON e.id = ranked.id
+		JOIN repositories r ON r.id = e.repo_id
+		WHERE place IS NOT NULL
+		ORDER BY place, LENGTH(e.path) DESC, e.updated_at DESC, e.id DESC
+		LIMIT ?`, string(ids), matchQuery, MaxRelevant)
+	if err != nil {
+		return nil, fmt.Errorf("find relevant context entries: %w", err)
 	}
 	return entries, nil
 }

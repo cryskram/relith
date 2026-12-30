@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cryskram/relith/internal/reasoning"
@@ -52,7 +53,27 @@ func (s *Server) handleGetContextBundle(ctx context.Context, params map[string]a
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("context bundle search failed: %v", err))
 	}
-	return s.textContent(formatContextBundle(bundle, maxFiles))
+	notes := s.notes(ctx, strings.Join(bundle.FocusTerms, " "), shownDocuments(bundle, maxFiles)...)
+	return s.textContent(formatContextBundle(bundle, maxFiles) + notesText(notes))
+}
+
+// shownDocuments lists the files formatContextBundle picks: search hits first,
+// then related files, up to maxFiles.
+func shownDocuments(bundle reasoning.TraceBundle, maxFiles int) []int64 {
+	var ids []int64
+	for _, hit := range bundle.SearchHits {
+		ids = append(ids, hit.DocumentID)
+	}
+	for _, file := range bundle.RelatedFiles {
+		ids = append(ids, file.DocID)
+	}
+	seen := map[int64]bool{}
+	ids = slices.DeleteFunc(ids, func(id int64) bool {
+		duplicate := seen[id]
+		seen[id] = true
+		return duplicate
+	})
+	return ids[:min(len(ids), maxFiles)]
 }
 
 func contextBundleFocusQueries(params map[string]any) ([]string, error) {

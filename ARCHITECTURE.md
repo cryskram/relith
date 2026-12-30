@@ -73,6 +73,8 @@ Plain words are matched as prefixes and all must occur. Uppercase `AND`, `OR`, `
 
 Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale. Updating a note records the file anew.
 
+Agents rarely ask for notes, so six MCP tools add them to their answers: `get_context_bundle`, `trace_context`, `search_code`, `get_file_content`, `get_file_outline` and `get_symbol_definition`. At most three are shown, cut to 200 characters: first those on a file in the answer, then those in its repositories that contain every word of the query, then those on the closest parent folder. An answer without relevant notes is unchanged.
+
 ## Sharing the database
 
 Several processes read and write `relith.db` at once. WAL mode lets readers continue during a write. Transactions take the write lock when they begin and wait up to 30 seconds for it.
@@ -94,7 +96,7 @@ The API has no authentication. It listens on loopback by default, rejects cross-
 | `POST /v1/repos/{id}/index` | Index now |
 | `GET /v1/search?q=&repo=&language=&path=&limit=` | Full-text search |
 | `GET /v1/content?repo=&path=` | File contents, by repository name |
-| `GET /v1/reason?q=&repo=&max_results=` | Same bundle as `trace_context` |
+| `GET /v1/reason?q=&repo=&max_results=` | Same bundle as `trace_context`, without notes |
 | `GET /v1/overview` | Repositories with files and bytes per language |
 | `GET /v1/files` | Every file as `[path, language, bytes, link]`, by repository id; `link` is the position of its strongest link |
 | `GET /v1/repos/{id}/hubs` | Most connected files |

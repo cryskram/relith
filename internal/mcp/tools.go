@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -125,9 +126,12 @@ func (s *Server) handleSearchCode(ctx context.Context, params map[string]any) Ca
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Found %d result(s):\n", len(results))
+	var docIDs []int64
 	for _, r := range results {
 		fmt.Fprintf(&sb, "\n[%s] %s:%d\n%s\n", r.RepoName, r.Path, r.Line, r.Content)
+		docIDs = append(docIDs, r.DocumentID)
 	}
+	sb.WriteString(notesText(s.notes(ctx, query, docIDs...)))
 	return s.textContent(sb.String())
 }
 
@@ -226,8 +230,10 @@ func (s *Server) handleGetSymbolDefinition(ctx context.Context, params map[strin
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Definition(s) of %q:\n", name)
+	var docIDs []int64
 	for _, row := range rows[:min(len(rows), intParam(params, "max_results", 10))] {
 		fmt.Fprintf(&sb, "\n[%s] %s:%d (%s)\n", row.RepoName, row.Path, row.Line, row.Kind)
+		docIDs = append(docIDs, row.DocID)
 		content, err := indexer.ReadFileContent(filepath.Join(row.RepoPath, row.Path), maxFileBytes)
 		if err != nil {
 			fmt.Fprintf(&sb, "(source unavailable: %v)\n", err)
@@ -235,6 +241,7 @@ func (s *Server) handleGetSymbolDefinition(ctx context.Context, params map[strin
 		}
 		sb.WriteString(lineWindow(content, int(row.Line), 3, 15))
 	}
+	sb.WriteString(notesText(s.notes(ctx, name, docIDs...)))
 	return s.textContent(sb.String())
 }
 
@@ -339,6 +346,7 @@ func (s *Server) handleTraceContext(ctx context.Context, params map[string]any) 
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("trace context failed: %v", err))
 	}
+	bundle.Notes = s.notes(ctx, strings.Join(bundle.FocusTerms, " "), shownDocuments(bundle, math.MaxInt)...)
 	return s.textContent(bundle.Text())
 }
 
@@ -358,6 +366,7 @@ func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any
 			return s.errorContent(fmt.Sprintf("read outline: %v", err))
 		}
 	}
+	sb.WriteString(notesText(s.notes(ctx, "", doc.ID)))
 	return s.textContent(sb.String())
 }
 
@@ -400,7 +409,8 @@ func (s *Server) handleGetFileContent(ctx context.Context, params map[string]any
 	end := min(max(intParam(params, "end_line", len(lines)), start), len(lines), start+maxFileLines-1)
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "File: %s (lines %d-%d of %d)\n\n", doc.Path, start, end, len(lines))
+	// Notes go first: below the code they would look like a part of it.
+	fmt.Fprintf(&sb, "File: %s (lines %d-%d of %d)\n%s\n", doc.Path, start, end, len(lines), notesText(s.notes(ctx, "", doc.ID)))
 	sb.WriteString(strings.Join(lines[start-1:end], "\n"))
 	if end-start+1 == maxFileLines && end < len(lines) {
 		fmt.Fprintf(&sb, "\n\n(cut after %d lines; continue with start_line=%d)", maxFileLines, end+1)

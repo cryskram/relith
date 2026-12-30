@@ -46,7 +46,7 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 - **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), per-line blame, and full patches between any two refs
 - **Cross-file reasoning** - one `trace_context` bundle combining FTS search + symbol matches + references + graph neighbors
 - **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges
-- **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; notes are lexical-searchable and can be archived. Semantic retrieval is planned for v0.9.
+- **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; relevant notes appear in other answers unasked and say when their file has changed since. Semantic retrieval is planned for v0.9.
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
 - **Dashboard** - every indexed file is a point in space, gathered by folder and project and tied to the file it is linked to most. Search lights up the matches, and selecting a file shows what uses it. No scripts or fonts from other sites
 - **Multi-repo** - index unlimited repos, search across all at once
@@ -156,7 +156,7 @@ These shell out to your system `git`, so they always match the repo's real state
 
 ## Shared project context
 
-Relith can persist curated, repo-scoped notes that every MCP client using the same local data directory can retrieve:
+Relith can persist curated, repo-scoped notes that every MCP client using the same local data directory can retrieve. Search, file, outline, definition and context tools add up to three relevant notes to their answers, so agents see them without asking.
 
 ```text
 save_context(repo_name, kind, title, content, path?, source?)
