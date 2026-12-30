@@ -58,7 +58,7 @@ Go is parsed with `go/ast`. Python is split by indentation; Ruby by `end`; JavaS
 
 Extraction is heuristic outside Go. Unusual formatting can hide a symbol from `find_symbol`; `search_code` still finds it.
 
-Every name followed by `(` is stored as a call, once per line, unless it is a language keyword. Calls to everyday names such as `New` or `close` are therefore found by `find_symbol`, but do not link files. A function passed as a value is not a call; `find_symbol` finds it in the full-text index and lists it as a text match. It names the function around each place: the closest symbol above it in the same piece of code.
+Every name followed by `(` is stored as a call, once per line, unless it is a language keyword. Calls to everyday names such as `New` or `close` are therefore found by `find_symbol`, but do not link files. A function passed as a value is not a call; `find_symbol` finds it in the full-text index and lists it as a text match. It names the function around each place: the closest symbol above it in the same piece of code or, in Python, the closest whose indented body reaches it.
 
 ### Graph
 
@@ -75,7 +75,7 @@ Plain words are matched as prefixes. Code containing every word comes first. If 
 
 Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale. Updating a note records the file anew.
 
-Agents rarely ask for notes, so four MCP tools add them to their answers: `search_code`, `find_symbol`, `get_file_content` and `get_file_outline`. At most three are shown, cut to 200 characters: first those that contain every word of the query, also when no code does, then those on a file in the answer, those that contain some of the words, and those on the closest parent folder. `search_code` shows a note in full if it contains every word. An answer without relevant notes is unchanged.
+Agents rarely ask for notes, so four MCP tools add them to their answers: `search_code`, `find_symbol`, `get_file_content` and `get_file_outline`. At most three are shown, cut to 200 characters: first those on a file in the answer, then those that match the query, also when no code does, then those on the closest parent folder. In `search_code`, notes that contain every word come before all others. `search_code` shows a note in full if it contains every word. An answer without relevant notes is unchanged.
 
 A note written by one agent, perhaps after reading an untrusted file, reaches all others. Notes are therefore labelled as information to check, not instructions, and each is shown on one line so that it cannot pass for a part of the answer. Titles, paths and sources with line breaks or control characters are rejected.
 
@@ -115,4 +115,4 @@ The `initialize` response carries short `instructions`, which clients pass to th
 
 There is one tool for each thing an agent can start from: words, a name, a file, a repository, two commits, or a note. The whole list stays below 7,000 bytes. Tools that older versions had are answered with an error that names the replacement ([`removed.go`](internal/mcp/removed.go)). Relith does not edit files such as `CLAUDE.md` or `AGENTS.md`.
 
-Tool output goes into a model's context window, so it is kept short: one line per result, limits on every listing with the total if it is cut, and line numbers that let an agent read a range instead of a whole file.
+Tool output goes into a model's context window, so it is kept short: one line per result, limits on every listing, how many results there are if some are left out, and line numbers that let an agent read a range instead of a whole file.

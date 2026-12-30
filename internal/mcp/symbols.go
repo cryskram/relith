@@ -3,8 +3,6 @@ package mcp
 import (
 	"cmp"
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -13,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/cryskram/relith/internal/db"
+	"github.com/cryskram/relith/internal/indexer"
 )
 
 const (
@@ -287,17 +286,19 @@ func (s *Server) writeDefinitions(ctx context.Context, sb *strings.Builder, repo
 }
 
 // source returns a declaration and the comment above it, with the first and the
-// last line that this covers. Depending on the language, a member is stored in
-// one piece with its class, so it ends where the next one starts, or the class
-// is stored without its members, so what is indented below belongs to it.
+// last line that this covers. A member is stored in one piece with its class, so
+// it ends where the next one starts, except in Python.
 func (s *Server) source(ctx context.Context, def place) (text string, firstLine, lastLine int64, err error) {
-	start, lines, err := s.linesFrom(ctx, def)
+	python := isPython(def)
+	start, lines, err := s.code(ctx, def, python)
 	first := int(def.line - start)
 	if err != nil || first >= len(lines) {
 		return "(source is not in the index)\n", def.line, def.line, err
 	}
 	end := len(lines)
-	if !hasMembers[def.kind] {
+	if python {
+		end = first + pythonBody(lines[first:])
+	} else if !hasMembers[def.kind] {
 		var next int64
 		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(line), 0) FROM symbols WHERE doc_id = ? AND line > ?`,
 			def.docID, def.line).Scan(&next); err != nil {
@@ -322,13 +323,13 @@ func (s *Server) source(ctx context.Context, def place) (text string, firstLine,
 	return text, start + int64(from), start + int64(cut) - 1, nil
 }
 
-// linesFrom returns the piece of code that def is in and the line it starts at,
-// followed by the pieces that are indented deeper if def can have members.
-func (s *Server) linesFrom(ctx context.Context, def place) (start int64, lines []string, err error) {
+// code returns the piece of code that p is in, or the whole file, and the line
+// it starts at.
+func (s *Server) code(ctx context.Context, p place, whole bool) (start int64, lines []string, err error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT start_line, content FROM chunks
-		WHERE doc_id = ?1 AND start_line >= (SELECT MAX(start_line) FROM chunks WHERE doc_id = ?1 AND start_line <= ?2)
-		ORDER BY start_line`, def.docID, def.line)
+		WHERE doc_id = ?1 AND (?3 OR start_line = (SELECT MAX(start_line) FROM chunks WHERE doc_id = ?1 AND start_line <= ?2))
+		ORDER BY start_line`, p.docID, p.line, whole)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -341,20 +342,41 @@ func (s *Server) linesFrom(ctx context.Context, def place) (start int64, lines [
 		}
 		if lines == nil {
 			start = at
-		} else if first := int(def.line - start); !hasMembers[def.kind] || first >= len(lines) || indent(content) <= indent(lines[first]) {
-			break
 		}
-		for int64(len(lines)) < at-start { // blank lines are not stored
-			lines = append(lines, "")
+		// Blank lines are not stored, and those of a decorator are stored twice.
+		piece := strings.Split(strings.TrimRight(content, "\n"), "\n")
+		if missing := int(at-start) + len(piece) - len(lines); missing > 0 {
+			lines = append(lines, make([]string, missing)...)
 		}
-		lines = append(lines, strings.Split(strings.TrimRight(content, "\n"), "\n")...)
+		copy(lines[at-start:], piece)
 	}
 	return start, lines, rows.Err()
 }
 
-// indent counts the blanks that text starts with.
-func indent(text string) int {
-	return len(text) - len(strings.TrimLeft(text, " \t"))
+func isPython(p place) bool { return indexer.DetectLanguage(p.path) == "Python" }
+
+// pythonBody counts the lines of the declaration that lines start with. The
+// stored pieces end early, at a nested function or below a signature of several
+// lines. shortcut: unindented text in a string ends it too, parse strings if
+// that matters.
+func pythonBody(lines []string) int {
+	indent := func(line string) int { return len(line) - len(strings.TrimLeft(line, " \t")) }
+	end := 1
+	for i, line := range lines[1:] {
+		text := strings.TrimSpace(line)
+		if indent(line) <= indent(lines[0]) {
+			if text == "" || text[0] == '#' {
+				continue
+			}
+			if !strings.ContainsRune(")]}", rune(text[0])) {
+				break
+			}
+		}
+		if text != "" {
+			end = i + 2
+		}
+	}
+	return end
 }
 
 // hasMembers lists the kinds whose members are symbols of their own.
@@ -422,18 +444,28 @@ func (s *Server) writeUses(ctx context.Context, sb *strings.Builder, uses []plac
 
 // enclosing names the closest symbol at or above a line. Code outside of
 // declarations is stored in pieces without symbols, so a symbol only counts if
-// it is in the same piece as the line.
+// it is in the same piece as the line or, in Python, if its body reaches it.
 func (s *Server) enclosing(ctx context.Context, p place) (string, error) {
-	var name string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT name FROM symbols
-		WHERE doc_id = ?1 AND line <= ?2
-			AND line >= (SELECT MAX(start_line) FROM chunks WHERE doc_id = ?1 AND start_line <= ?2)
-		ORDER BY line DESC, col DESC LIMIT 1`, p.docID, p.line).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "at top level", nil
+	python := isPython(p)
+	start, lines, err := s.code(ctx, p, python)
+	if err != nil {
+		return "", err
 	}
-	return "in " + name, err
+	above, err := s.places(ctx, `
+		SELECT `+placeColumns+`, x.kind
+		FROM symbols x JOIN documents d ON d.id = x.doc_id JOIN repositories r ON r.id = d.repo_id
+		WHERE x.doc_id = ? AND x.line BETWEEN ? AND ?
+		ORDER BY x.line DESC, x.col DESC`, p.docID, start, p.line)
+	if err != nil {
+		return "", err
+	}
+	for _, symbol := range above {
+		first := int(symbol.line - start)
+		if !python || first < len(lines) && first+pythonBody(lines[first:]) > int(p.line-start) {
+			return "in " + symbol.name, nil
+		}
+	}
+	return "at top level", nil
 }
 
 // mentions finds lines containing exactly name that are none of the known
