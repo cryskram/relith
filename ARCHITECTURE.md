@@ -58,12 +58,14 @@ Go is parsed with `go/ast`. Python is split by indentation; Ruby by `end`; JavaS
 
 Extraction is heuristic outside Go. Unusual formatting can hide a symbol from `find_symbol`; `search_code` still finds it.
 
+Every name followed by `(` is stored as a call, once per line, unless it is a language keyword. Calls to everyday names such as `New` or `close` are therefore found by `find_callers`, but do not link files.
+
 ### Graph
 
 Edges connect files:
 
 - `imports`: resolved from import statements for Go, JavaScript, TypeScript, Python, Rust, Java, Kotlin, C# and PHP. An imported Go package is represented by one of its files.
-- `references`: a file calls a name that another file defines. Names are matched as text, without types. Names defined in more than 20 files are ignored, and each file keeps its 25 strongest links.
+- `references`: a file calls a name that another file defines. Names are matched as text, without types. Names defined in more than 20 files are ignored, as are generic ones like `New`, `Close` or `print`, and each file keeps its 25 strongest links.
 
 ## Search
 

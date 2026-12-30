@@ -120,21 +120,29 @@ func (idx *Indexer) inTx(ctx context.Context, do func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// genericNames are compared in lower case. Calls are matched by name only, so
+// errors.New would link its file to every file that defines some New.
+const genericNames = `
+  'append', 'assert', 'cap', 'close', 'copy', 'define', 'delete', 'describe',
+  'expect', 'fprintf', 'func', 'if', 'include', 'interface', 'it', 'len',
+  'make', 'map', 'new', 'panic', 'print', 'printf', 'range', 'recover',
+  'require', 'return', 'select', 'sprintf', 'test', 'type', 'var'`
+
 // referenceEdges builds the statement that links files calling a name to the
 // files defining it. defs yields the symbols s in documents d to consider, calls
 // joins refs r with defs. CROSS JOIN pins the join order: left to itself, SQLite
 // may try every name against every file.
 //
-// Names defined in more than 20 files (init, String, ...) say nothing about
-// structure and would dominate the graph; each file keeps its 25 strongest
-// links so that large repositories stay bounded.
+// Names defined in more than 20 files (init, String, ...) and genericNames say
+// nothing about structure and would dominate the graph; each file keeps its 25
+// strongest links so that large repositories stay bounded.
 func referenceEdges(defs, calls string) string {
 	return `
 WITH defs AS MATERIALIZED (
   SELECT s.name, s.doc_id FROM ` + defs + ` WHERE d.repo_id = ?1 GROUP BY s.name, s.doc_id
 ),
 common AS MATERIALIZED (
-  SELECT name FROM defs GROUP BY name HAVING COUNT(*) > 20
+  SELECT name FROM defs GROUP BY name HAVING COUNT(*) > 20 OR LOWER(name) IN (` + genericNames + `)
 ),
 links AS (
   SELECT r.doc_id AS source, defs.doc_id AS target, COUNT(*) AS weight FROM ` + calls + `

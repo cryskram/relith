@@ -2,22 +2,21 @@ package indexer
 
 import "strings"
 
-var skipWords = map[string]bool{
-	"if": true, "for": true, "while": true, "switch": true,
-	"catch": true, "case": true, "return": true, "throw": true,
-	"yield": true, "await": true, "delete": true,
-	"import": true, "export": true, "include": true, "define": true,
-	"typedef": true, "sizeof": true, "typeof": true, "instanceof": true,
-	"require": true, "assert": true, "raise": true, "print": true,
-	"printf": true, "sprintf": true, "fprintf": true,
-	"expect": true, "describe": true, "it": true, "test": true,
-	"var": true, "let": true, "const": true, "func": true, "fn": true,
-	"def": true, "class": true, "struct": true, "enum": true,
-	"trait": true, "interface": true, "impl": true, "type": true,
-	"package": true, "new": true, "make": true, "append": true,
-	"len": true, "cap": true, "copy": true, "close": true,
-	"panic": true, "recover": true, "defer": true, "go": true,
-	"select": true, "range": true, "map": true, "chan": true,
+// keywords can stand directly before an opening parenthesis without being
+// called. Names that are a keyword in one language but a common function in
+// others, such as delete, print, range or select, are left out on purpose.
+var keywords = map[string]bool{
+	"if": true, "else": true, "elif": true, "elseif": true,
+	"for": true, "foreach": true, "while": true, "switch": true, "case": true,
+	"catch": true, "except": true, "throw": true, "raise": true,
+	"return": true, "yield": true, "await": true, "defer": true, "go": true,
+	"and": true, "or": true, "not": true, "in": true,
+	"import": true, "export": true, "package": true, "typedef": true,
+	"var": true, "let": true, "const": true, "type": true, "new": true,
+	"func": true, "function": true, "fn": true, "def": true,
+	"class": true, "struct": true, "enum": true, "trait": true,
+	"interface": true, "impl": true, "chan": true,
+	"sizeof": true, "typeof": true, "instanceof": true,
 }
 
 // Ref is a call, with zero-based line and column.
@@ -31,18 +30,25 @@ func isIdentByte(ch byte) bool {
 	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
 }
 
+// isMember reports whether the name starting at start belongs to a value or type
+// before it, as in promise.catch or Foo::new. Such a name is never a keyword.
+func isMember(content string, start int) bool {
+	before := content[:start]
+	return strings.HasSuffix(before, ".") || strings.HasSuffix(before, "::")
+}
+
 // ExtractReferences finds names followed by an opening parenthesis. A name
-// called repeatedly by identical lines, or within one line, is reported once.
+// called repeatedly within one line is reported once.
 func ExtractReferences(content string) []Ref {
 	var refs []Ref
-	seen := make(map[string]bool)
-	line, lineStart, lineText := 0, 0, ""
+	lastLine := make(map[string]int) // where a name was last reported, from one
+	line, lineStart := 0, 0
 
 	for i := 0; i < len(content); i++ {
 		ch := content[i]
 		if ch == '\n' {
 			line++
-			lineStart, lineText = i+1, ""
+			lineStart = i + 1
 			continue
 		}
 		if ch != '(' {
@@ -73,20 +79,13 @@ func ExtractReferences(content string) []Ref {
 			continue
 		}
 
-		if skipWords[strings.ToLower(name)] {
+		if keywords[name] && !isMember(content, nameStart) {
 			continue
 		}
-
-		if lineText == "" {
-			lineText, _, _ = strings.Cut(content[lineStart:], "\n")
-			lineText = strings.TrimSpace(lineText)
-			lineText = lineText[:min(len(lineText), 120)]
-		}
-		key := name + ":" + lineText
-		if seen[key] {
+		if lastLine[name] == line+1 {
 			continue
 		}
-		seen[key] = true
+		lastLine[name] = line + 1
 
 		// Cloned so that a short name does not keep the whole file in memory.
 		refs = append(refs, Ref{Name: strings.Clone(name), Line: line, Col: nameStart - lineStart})
