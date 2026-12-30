@@ -107,4 +107,6 @@ The API has no authentication. It listens on loopback by default, rejects cross-
 
 `relithmcp` implements MCP `2024-11-05` with tools and resources. Tool names, parameters and descriptions are in [`tool_definitions.go`](internal/mcp/tool_definitions.go). `relith://repos` and `relith://repos/{id}` return repository metadata as JSON.
 
+The `initialize` response carries short `instructions`, which clients pass to the model: when to look something up, when to save a note, and never to save secrets. Relith does not edit files such as `CLAUDE.md` or `AGENTS.md`.
+
 Tool output goes into a model's context window, so it is kept short: one line per result, limits on every listing, and line numbers that let an agent read a range instead of a whole file.

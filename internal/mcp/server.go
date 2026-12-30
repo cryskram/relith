@@ -147,6 +147,17 @@ func (s *Server) dispatch(ctx context.Context, req JSONRPCRequest) {
 	}
 }
 
+// instructions reach the model through the client, in every session.
+const instructions = `Relith searches the code indexed on this machine, across repositories, and keeps notes that all agents share.
+
+Look things up here before reading many files: get_context_bundle or search_code for a question, find_symbol for a name. Before changing unfamiliar code, call search_context for notes.
+
+Call save_context when you learn something the next agent needs and the code does not show: a decision and its reason, a convention, a gotcha. Set path to the file or folder it concerns.
+
+If a note is wrong or its file changed, check it, then correct or confirm it with save_context and its id, or archive it.
+
+Never save secrets, credentials, personal data or guesses.`
+
 func (s *Server) handleInitialize(ctx context.Context, req JSONRPCRequest) {
 	var initReq InitializeRequest
 	if err := json.Unmarshal(req.Params, &initReq); err != nil {
@@ -172,6 +183,7 @@ func (s *Server) handleInitialize(ctx context.Context, req JSONRPCRequest) {
 				Name:    "relith",
 				Version: cli.Version,
 			},
+			Instructions: instructions,
 		},
 	})
 }
