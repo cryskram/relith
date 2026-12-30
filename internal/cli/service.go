@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -89,6 +90,11 @@ func installService() error {
 		if _, err := systemctl(args...); err != nil {
 			return err
 		}
+	}
+	// systemd reports success before the daemon has opened its port.
+	time.Sleep(2 * time.Second)
+	if state, err := systemctl("is-active", serviceName); err != nil {
+		return fmt.Errorf("the daemon does not stay up (%s); is relith serve still running? See journalctl --user -u relith", state)
 	}
 	fmt.Println("Relith now runs in the background and starts at login.")
 	if cfg, err := config.Load(); err == nil && cfg.Daemon.Socket == "" {
