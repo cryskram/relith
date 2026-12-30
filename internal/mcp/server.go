@@ -63,18 +63,11 @@ func NewServer(database *sql.DB, log *slog.Logger, cfg config.Config) *Server {
 func (s *Server) registerTools() {
 	s.tools["search_code"] = s.handleSearchCode
 	s.tools["get_file_content"] = s.handleGetFileContent
-	s.tools["list_repositories"] = s.handleListRepos
-	s.tools["get_repo_summary"] = s.handleGetRepoSummary
+	s.tools["get_overview"] = s.handleGetOverview
 	s.tools["save_context"] = s.handleSaveContext
 	s.tools["archive_context"] = s.handleArchiveContext
 	s.tools["find_symbol"] = s.handleFindSymbol
 	s.tools["get_file_outline"] = s.handleGetFileOutline
-	s.tools["get_related_files"] = s.handleGetRelatedFiles
-	s.tools["list_hub_files"] = s.handleListHubFiles
-	s.tools["query_graph"] = s.handleQueryGraph
-	s.tools["get_architecture"] = s.handleGetArchitecture
-	s.tools["trace_dependency"] = s.handleTraceDependency
-	s.tools["get_file_tree"] = s.handleGetFileTree
 	s.tools["get_recent_commits"] = s.handleGetRecentCommits
 	s.tools["get_file_history"] = s.handleGetFileHistory
 	s.tools["get_blame"] = s.handleGetBlame

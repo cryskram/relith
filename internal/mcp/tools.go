@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -53,7 +52,7 @@ func (s *Server) findRepo(ctx context.Context, repoName string) (db.Repository, 
 	if len(folded) > 1 {
 		return db.Repository{}, fmt.Errorf("repository name %q is ambiguous; use the exact registered spelling", repoName)
 	}
-	return db.Repository{}, fmt.Errorf("repository not found: %s; use list_repositories to find the registered name", repoName)
+	return db.Repository{}, fmt.Errorf("repository not found: %s; call get_overview without arguments for the names", repoName)
 }
 
 // repoFilter resolves the optional repo_name parameter. Without it, the result
@@ -151,48 +150,6 @@ func lineList(lines []int) string {
 	return list
 }
 
-func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any) CallToolResult {
-	repo, doc, err := s.findFile(ctx, params)
-	if err != nil {
-		return s.errorContent(err.Error())
-	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Outline of %s/%s (%s, %d bytes)\n", repo.Name, doc.Path, doc.Language.String, doc.Size)
-	for _, section := range []struct{ title, query string }{
-		{"Symbols", `SELECT line, name || ' (' || kind || ')' FROM symbols WHERE doc_id = ? ORDER BY line`},
-		{"Calls", `SELECT line, name FROM refs WHERE doc_id = ? ORDER BY line LIMIT 40`},
-	} {
-		fmt.Fprintf(&sb, "\n%s:\n", section.title)
-		if err := s.writeLines(ctx, &sb, section.query, doc.ID); err != nil {
-			return s.errorContent(fmt.Sprintf("read outline: %v", err))
-		}
-	}
-	sb.WriteString(s.notes(ctx, repo.ID, "", doc.ID))
-	return s.textContent(sb.String())
-}
-
-// writeLines prints rows of (line number, text).
-func (s *Server) writeLines(ctx context.Context, sb *strings.Builder, query string, docID int64) error {
-	rows, err := s.db.QueryContext(ctx, query, docID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	count := 0
-	for ; rows.Next(); count++ {
-		var line int
-		var text string
-		if err := rows.Scan(&line, &text); err != nil {
-			return err
-		}
-		fmt.Fprintf(sb, "%5d  %s\n", line, text)
-	}
-	if count == 0 {
-		sb.WriteString("  (none)\n")
-	}
-	return rows.Err()
-}
-
 func (s *Server) handleGetFileContent(ctx context.Context, params map[string]any) CallToolResult {
 	repo, doc, err := s.findFile(ctx, params)
 	if err != nil {
@@ -216,35 +173,6 @@ func (s *Server) handleGetFileContent(ctx context.Context, params map[string]any
 	if end-start+1 == maxFileLines && end < len(lines) {
 		fmt.Fprintf(&sb, "\n\n(cut after %d lines; continue with start_line=%d)", maxFileLines, end+1)
 	}
-	return s.textContent(sb.String())
-}
-
-func (s *Server) handleListRepos(ctx context.Context, params map[string]any) CallToolResult {
-	repos, err := s.queries.ListRepos(ctx)
-	if err != nil {
-		return s.errorContent(fmt.Sprintf("failed to list repos: %v", err))
-	}
-
-	if len(repos) == 0 {
-		return s.textContent("No repositories tracked. Add one with `relith repo add <path>`.")
-	}
-
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Tracked repositories (%d):\n\n", len(repos))
-	for _, r := range repos {
-		lastIndexed := "never"
-		if r.LastIndexedAt.Valid {
-			lastIndexed = r.LastIndexedAt.Time.Format("2006-01-02 15:04:05")
-		}
-		fmt.Fprintf(&sb, "  ID:      %d\n", r.ID)
-		fmt.Fprintf(&sb, "  Name:    %s\n", r.Name)
-		fmt.Fprintf(&sb, "  Path:    %s\n", r.Path)
-		fmt.Fprintf(&sb, "  Status:  %s\n", r.Status)
-		fmt.Fprintf(&sb, "  Files:   %d\n", r.FileCount)
-		fmt.Fprintf(&sb, "  Indexed: %s\n", lastIndexed)
-		sb.WriteString("\n")
-	}
-
 	return s.textContent(sb.String())
 }
 
@@ -299,92 +227,4 @@ func (s *Server) handleArchiveContext(ctx context.Context, params map[string]any
 		return s.errorContent(fmt.Sprintf("archive context: %v", err))
 	}
 	return s.textContent(fmt.Sprintf(`{"id":%d,"repo_name":%q,"status":"archived"}`, entryID, repo.Name))
-}
-
-func (s *Server) handleGetRepoSummary(ctx context.Context, params map[string]any) CallToolResult {
-	repo, err := s.findRepo(ctx, strParam(params, "repo_name"))
-	if err != nil {
-		return s.errorContent(err.Error())
-	}
-	docs, err := s.queries.ListDocuments(ctx, repo.ID)
-	if err != nil {
-		return s.errorContent(fmt.Sprintf("list documents: %v", err))
-	}
-	chunks, err := s.queries.CountRepoChunks(ctx, repo.ID)
-	if err != nil {
-		return s.errorContent(fmt.Sprintf("count chunks: %v", err))
-	}
-	lastIndexed := "never"
-	if repo.LastIndexedAt.Valid {
-		lastIndexed = repo.LastIndexedAt.Time.Format("2006-01-02 15:04:05")
-	}
-
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Repository: %s\nPath: %s\nStatus: %s\nFiles: %d\nChunks: %d\nLast indexed: %s\n",
-		repo.Name, repo.Path, repo.Status, len(docs), chunks, lastIndexed)
-	if len(docs) > 0 {
-		sb.WriteByte('\n')
-		writeLanguages(&sb, docs)
-	}
-	return s.textContent(sb.String())
-}
-
-func (s *Server) handleGetFileTree(ctx context.Context, params map[string]any) CallToolResult {
-	repoName := strParam(params, "repo_name")
-	if repoName == "" {
-		return s.errorContent("repo_name is required")
-	}
-	dir := strings.Trim(filepath.ToSlash(filepath.Clean(strParam(params, "path"))), "/")
-	prefix := ""
-	if dir != "." && dir != "" {
-		prefix = dir + "/"
-	}
-
-	repo, err := s.findRepo(ctx, repoName)
-	if err != nil {
-		return s.errorContent(err.Error())
-	}
-
-	paths, err := s.queries.ListDocPathsByPrefix(ctx, db.ListDocPathsByPrefixParams{
-		RepoID: repo.ID,
-		Prefix: filepath.FromSlash(prefix),
-	})
-	if err != nil {
-		return s.errorContent(fmt.Sprintf("list paths failed: %v", err))
-	}
-	if len(paths) == 0 {
-		return s.textContent(fmt.Sprintf("No directory %s/%s in the index.", repo.Name, prefix))
-	}
-
-	type entry struct {
-		name  string
-		isDir bool
-	}
-	seen := map[string]entry{}
-	for _, p := range paths {
-		name, _, isDir := strings.Cut(filepath.ToSlash(p)[len(prefix):], "/")
-		seen[name] = entry{name: name, isDir: isDir}
-	}
-
-	var dirs, files []entry
-	for _, e := range seen {
-		if e.isDir {
-			dirs = append(dirs, e)
-		} else {
-			files = append(files, e)
-		}
-	}
-	sort.Slice(dirs, func(i, j int) bool { return dirs[i].name < dirs[j].name })
-	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
-
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "File Tree: %s/%s\n", repo.Name, prefix)
-	fmt.Fprintf(&sb, "  %d directories, %d files\n\n", len(dirs), len(files))
-	for _, d := range dirs {
-		fmt.Fprintf(&sb, "  [DIR]  %s/\n", d.name)
-	}
-	for _, f := range files {
-		fmt.Fprintf(&sb, "  [FILE] %s\n", f.name)
-	}
-	return s.textContent(sb.String())
 }

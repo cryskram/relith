@@ -40,33 +40,44 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "get_file_content",
-			Description: "Read a file from an indexed repository. Pass start_line and end_line to read only the part you need, for example around a line reported by search_code or find_symbol. Returns at most 2000 lines per call.",
+			Description: "Read a file of any indexed repository, or only the lines you need. Search results and symbols give line numbers to start from. Returns at most 2000 lines.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
 					"repo_name": {"type": "string", "description": "Repository name"},
-					"path": {"type": "string", "description": "File path relative to repository root"},
-					"start_line": {"type": "integer", "description": "First line to return (default 1)", "default": 1},
-					"end_line": {"type": "integer", "description": "Last line to return (default: end of file)"}
+					"path": {"type": "string", "description": "File path relative to the repository root"},
+					"start_line": {"type": "integer", "description": "First line"},
+					"end_line": {"type": "integer", "description": "Last line"}
 				},
 				"required": ["repo_name", "path"]
 			}`),
+			Annotations: readOnly,
 		},
 		{
-			Name:        "list_repositories",
-			Description: "List all tracked repositories with their status, file count, and last indexed time.",
-			InputSchema: json.RawMessage(`{"type": "object", "properties": {}}`),
-		},
-		{
-			Name:        "get_repo_summary",
-			Description: "Get a summary of a repository including language breakdown, file count, chunk count, and indexing status.",
+			Name:        "get_file_outline",
+			Description: "See what a file contains and what it is connected to, without reading it: its symbols with line numbers, the files it uses, the files that use it, with the functions called, and notes about it. Use to decide which lines to read, or what a change to the file may affect.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
-					"repo_name": {"type": "string", "description": "Repository name"}
+					"repo_name": {"type": "string", "description": "Repository name"},
+					"path": {"type": "string", "description": "File path relative to the repository root"},
+					"max_results": {"type": "integer", "description": "Linked files to list per direction", "default": 20}
 				},
-				"required": ["repo_name"]
+				"required": ["repo_name", "path"]
 			}`),
+			Annotations: readOnly,
+		},
+		{
+			Name:        "get_overview",
+			Description: "Get to know what is indexed. Without arguments: all repositories. With repo_name: its languages, main directories, most connected files and entry points. With path as well: the contents of that directory.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"repo_name": {"type": "string", "description": "Repository name"},
+					"path": {"type": "string", "description": "Directory to list; . is the root"}
+				}
+			}`),
+			Annotations: readOnly,
 		},
 		{
 			Name:        "save_context",
@@ -104,96 +115,6 @@ func toolDefinitions() []Tool {
 				ReadOnlyHint: boolHint(false), DestructiveHint: boolHint(true),
 				IdempotentHint: boolHint(false), OpenWorldHint: boolHint(false),
 			},
-		},
-		{
-			Name:        "get_file_outline",
-			Description: "Get a compact outline of a file: metadata, symbols, chunks, and nearby references.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"repo_name": {"type": "string", "description": "Repository name"},
-					"path": {"type": "string", "description": "File path relative to repository root"}
-				},
-				"required": ["repo_name", "path"]
-			}`),
-		},
-		{
-			Name:        "get_related_files",
-			Description: "Show the graph-neighbor files for a given repo/path, useful for following a feature across the codebase.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"repo_name": {"type": "string", "description": "Repository name"},
-					"path": {"type": "string", "description": "File path relative to repository root"},
-					"max_results": {"type": "integer", "description": "Maximum related files to return (default 12)", "default": 12}
-				},
-				"required": ["repo_name", "path"]
-			}`),
-		},
-		{
-			Name:        "list_hub_files",
-			Description: "List the most connected files in a repository. Great for finding architecture hubs and hot spots.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"repo_name": {"type": "string", "description": "Optional repository filter"},
-					"max_results": {"type": "integer", "description": "Maximum files to return (default 15)", "default": 15}
-				}
-			}`),
-		},
-		{
-			Name:        "query_graph",
-			Description: "Query the knowledge graph: neighbors of a file, hotspots, or dependency paths between files. Modes: 'neighbors' (files connected to a file), 'hotspots' (most connected files), 'path' (dependency chain between two files).",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"mode": {"type": "string", "enum": ["neighbors", "hotspots", "path"], "description": "Query mode"},
-					"repo_name": {"type": "string", "description": "Repository name"},
-					"path": {"type": "string", "description": "File path for neighbors/path mode"},
-					"target_path": {"type": "string", "description": "Target file path for path mode"},
-					"max_results": {"type": "integer", "description": "Maximum results (default 20)", "default": 20}
-				},
-				"required": ["mode", "repo_name"]
-			}`),
-		},
-		{
-			Name:        "get_architecture",
-			Description: "Get a high-level architecture overview: language breakdown, packages/directories, most connected files, and entry points (files that import others but are imported by none).",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"repo_name": {"type": "string", "description": "Repository name"},
-					"max_results": {"type": "integer", "description": "Maximum results per section (default 10)", "default": 10}
-				},
-				"required": ["repo_name"]
-			}`),
-		},
-		{
-			Name:        "trace_dependency",
-			Description: "Trace import/reference dependencies for a file: shows what it imports (outbound) and what imports it (inbound). Optionally follow recursively.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"repo_name": {"type": "string", "description": "Repository name"},
-					"path": {"type": "string", "description": "File path to trace"},
-					"direction": {"type": "string", "enum": ["outbound", "inbound", "both"], "description": "Direction to trace (default: both)", "default": "both"},
-					"depth": {"type": "integer", "description": "Recursion depth (0 = no recursion, default 1)", "default": 1},
-					"max_results": {"type": "integer", "description": "Maximum results per file (default 20)", "default": 20}
-				},
-				"required": ["repo_name", "path"]
-			}`),
-		},
-		{
-			Name:        "get_file_tree",
-			Description: "Browse the directory tree of a repository. Shows immediate children (directories and files) at the given path.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"repo_name": {"type": "string", "description": "Repository name"},
-					"path": {"type": "string", "description": "Optional directory path (defaults to root)"}
-				},
-				"required": ["repo_name"]
-			}`),
 		},
 		{
 			Name:        "get_recent_commits",
