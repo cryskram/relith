@@ -113,39 +113,3 @@ func (q *Queries) GetHubFiles(ctx context.Context, arg GetHubFilesParams) ([]Get
 	}
 	return items, nil
 }
-
-const listStrongestLinks = `-- name: ListStrongestLinks :many
-SELECT source_doc_id, target_doc_id, MAX(weight) AS weight
-FROM graph_edges
-GROUP BY source_doc_id
-`
-
-type ListStrongestLinksRow struct {
-	SourceDocID int64       `json:"source_doc_id"`
-	TargetDocID int64       `json:"target_doc_id"`
-	Weight      interface{} `json:"weight"`
-}
-
-// SQLite takes the other columns from the row that holds the maximum.
-func (q *Queries) ListStrongestLinks(ctx context.Context) ([]ListStrongestLinksRow, error) {
-	rows, err := q.db.QueryContext(ctx, listStrongestLinks)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListStrongestLinksRow{}
-	for rows.Next() {
-		var i ListStrongestLinksRow
-		if err := rows.Scan(&i.SourceDocID, &i.TargetDocID, &i.Weight); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}

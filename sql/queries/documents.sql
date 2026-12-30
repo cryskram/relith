@@ -43,6 +43,6 @@ GROUP BY repo_id, name
 ORDER BY repo_id, bytes DESC, name;
 
 -- name: ListFiles :many
-SELECT id, repo_id, path, CAST(COALESCE(language, '') AS TEXT) AS language, size
+SELECT id, repo_id, path, CAST(COALESCE(language, '') AS TEXT) AS language, hash, mod_time
 FROM documents
 ORDER BY repo_id, path;

@@ -33,6 +33,7 @@ func New(database *sql.DB, logger *slog.Logger, cfg *config.Config) *Server {
 		indexer:  indexer.New(database, logger, cfg.Indexer),
 		searcher: searcher,
 		reasoner: reasoning.New(database, logger, searcher),
+		wall:     &wall{ink: map[int64]fileInk{}, history: map[int64]repoHistory{}},
 	}
 
 	mux := http.NewServeMux()
@@ -41,7 +42,10 @@ func New(database *sql.DB, logger *slog.Logger, cfg *config.Config) *Server {
 	mux.HandleFunc("GET /v1/stats", h.stats)
 	mux.HandleFunc("GET /v1/reason", h.reason)
 	mux.HandleFunc("GET /v1/overview", h.overview)
-	mux.HandleFunc("GET /v1/files", h.files)
+	mux.HandleFunc("GET /v1/wall", h.drawWall)
+	mux.HandleFunc("GET /v1/changes", h.changes)
+	mux.HandleFunc("GET /v1/lines", h.lines)
+	mux.HandleFunc("GET /v1/connections", h.connections)
 	mux.HandleFunc("GET /v1/repos", h.listRepos)
 	mux.HandleFunc("POST /v1/repos", h.createRepo)
 	mux.HandleFunc("GET /v1/repos/{id}", h.getRepo)

@@ -23,8 +23,3 @@ GROUP BY d.id
 ORDER BY edge_count DESC, r.name, d.path
 LIMIT sqlc.arg(max_results);
 
--- name: ListStrongestLinks :many
--- SQLite takes the other columns from the row that holds the maximum.
-SELECT source_doc_id, target_doc_id, MAX(weight) AS weight
-FROM graph_edges
-GROUP BY source_doc_id;

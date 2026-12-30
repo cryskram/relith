@@ -214,17 +214,18 @@ func (q *Queries) ListDocumentsUnder(ctx context.Context, arg ListDocumentsUnder
 }
 
 const listFiles = `-- name: ListFiles :many
-SELECT id, repo_id, path, CAST(COALESCE(language, '') AS TEXT) AS language, size
+SELECT id, repo_id, path, CAST(COALESCE(language, '') AS TEXT) AS language, hash, mod_time
 FROM documents
 ORDER BY repo_id, path
 `
 
 type ListFilesRow struct {
-	ID       int64  `json:"id"`
-	RepoID   int64  `json:"repo_id"`
-	Path     string `json:"path"`
-	Language string `json:"language"`
-	Size     int64  `json:"size"`
+	ID       int64     `json:"id"`
+	RepoID   int64     `json:"repo_id"`
+	Path     string    `json:"path"`
+	Language string    `json:"language"`
+	Hash     string    `json:"hash"`
+	ModTime  time.Time `json:"mod_time"`
 }
 
 func (q *Queries) ListFiles(ctx context.Context) ([]ListFilesRow, error) {
@@ -241,7 +242,8 @@ func (q *Queries) ListFiles(ctx context.Context) ([]ListFilesRow, error) {
 			&i.RepoID,
 			&i.Path,
 			&i.Language,
-			&i.Size,
+			&i.Hash,
+			&i.ModTime,
 		); err != nil {
 			return nil, err
 		}

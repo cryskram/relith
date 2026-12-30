@@ -31,8 +31,6 @@ type Querier interface {
 	ListFiles(ctx context.Context) ([]ListFilesRow, error)
 	ListRepoLanguages(ctx context.Context) ([]ListRepoLanguagesRow, error)
 	ListRepos(ctx context.Context) ([]Repository, error)
-	// SQLite takes the other columns from the row that holds the maximum.
-	ListStrongestLinks(ctx context.Context) ([]ListStrongestLinksRow, error)
 	MarkRepoIndexed(ctx context.Context, id int64) error
 	SetRepoStatus(ctx context.Context, arg SetRepoStatusParams) error
 	UpdateDocument(ctx context.Context, arg UpdateDocumentParams) error

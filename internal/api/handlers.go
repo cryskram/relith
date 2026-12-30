@@ -24,6 +24,7 @@ type handlers struct {
 	indexer  *indexer.Indexer
 	searcher *search.Searcher
 	reasoner *reasoning.Engine
+	wall     *wall
 }
 
 func (h *handlers) reason(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +210,10 @@ func (h *handlers) document(w http.ResponseWriter, r *http.Request, repoID int64
 
 func serveFile(w http.ResponseWriter, repo db.Repository, doc db.Document) {
 	content, err := indexer.ReadFileContent(filepath.Join(repo.Path, doc.Path), 10*1024*1024)
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusNotFound, "the file was deleted: "+doc.Path)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "read file: "+err.Error())
 		return
@@ -260,38 +265,6 @@ func (h *handlers) overview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-// files returns every indexed file as [path, language, bytes, link], by
-// repository id. link is the position of the file it is linked to most, or -1.
-// Arrays rather than objects: the dashboard loads all of them at once.
-func (h *handlers) files(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.queries.ListFiles(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list files: "+err.Error())
-		return
-	}
-	links, err := h.queries.ListStrongestLinks(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "list links: "+err.Error())
-		return
-	}
-	files := map[int64][][4]any{}
-	position := make(map[int64]int, len(rows))
-	repoOf := make(map[int64]int64, len(rows))
-	for _, row := range rows {
-		position[row.ID] = len(files[row.RepoID])
-		repoOf[row.ID] = row.RepoID
-		files[row.RepoID] = append(files[row.RepoID], [4]any{row.Path, row.Language, row.Size, -1})
-	}
-	for _, link := range links {
-		// The index may have changed between the two queries.
-		repoID, ok := repoOf[link.SourceDocID]
-		if target, known := position[link.TargetDocID]; ok && known {
-			files[repoID][position[link.SourceDocID]][3] = target
-		}
-	}
-	writeJSON(w, http.StatusOK, files)
 }
 
 func (h *handlers) hubs(w http.ResponseWriter, r *http.Request) {
