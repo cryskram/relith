@@ -105,6 +105,14 @@ Each process uses a single connection. Code must finish reading a result set bef
 
 The daemon watches every registered repository and checks every ten seconds for repositories that were added or removed. When it starts watching one, it also indexes it, which picks up changes made while no daemon was running.
 
+A change is indexed once nothing else has changed for a second, or after three seconds if changes keep coming, as they do while an agent works. If the system drops events because there are too many, the whole repository is compared with the index.
+
+`relith service install` writes a systemd user service that runs `relithd`. Nothing else in Relith depends on it.
+
+### Dashboard
+
+The page ([`web/`](internal/api/web)) shows all files as columns of text on one wall. `layout.js` decides where files go, `painter.js` draws them with WebGL, `themes.js` holds the colours, and `app.js` does the rest. From afar a file is drawn from its *ink*, one byte for two lines by a sixteenth of the width, which the server computes and keeps in memory; close up, the page loads the text itself. Colours show the time of the last commit that changed a file, or of its last edit if that is not committed. The page asks for changes every second and a half and gets them from the database, so it also shows what `relithmcp` or `relith index` have indexed.
+
 The API has no authentication. It listens on loopback by default, rejects cross-origin writes, and rejects `Host` names other than loopback ones so that websites cannot reach it. Setting `daemon.tcp_host` to another address exposes indexed source code to that network.
 
 | Endpoint | |
@@ -118,7 +126,10 @@ The API has no authentication. It listens on loopback by default, rejects cross-
 | `GET /v1/content?repo=&path=` | File contents, by repository name |
 | `GET /v1/reason?q=&repo=&max_results=` | Search hits, symbols, references and linked files for a question |
 | `GET /v1/overview` | Repositories with files and bytes per language |
-| `GET /v1/files` | Every file as `[path, language, bytes, link]`, by repository id; `link` is the position of its strongest link |
+| `GET /v1/wall?files=` | All files, or those with these ids, with their ink and the times they changed. Binary, see [`wall.go`](internal/api/wall.go) |
+| `GET /v1/changes?since=` | Files indexed since the `time` of an earlier answer |
+| `GET /v1/lines?q=` | Every line that contains a text, as file id and line |
+| `GET /v1/connections` | Links between repositories |
 | `GET /v1/repos/{id}/hubs` | Most connected files |
 | `GET /v1/repos/{id}/links?path=` | Files a file uses, and files that use it |
 | `GET /v1/repos/{id}/content?path=` | File contents |

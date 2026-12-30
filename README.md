@@ -50,9 +50,9 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 - **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, and calls between files. For Go, Java, JavaScript and TypeScript a call only counts if the file can reach its target; [compared with their compilers](docs/benchmarks.md#accuracy-of-links) 8 to 17 % of these links are wrong
 - **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; relevant notes appear in other answers unasked and say when their file has changed since. In Claude Code, hooks show them and ask for new ones
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
-- **Dashboard** - every indexed file is a point in space, gathered by folder and project and tied to the file it is linked to most. Search lights up the matches, and selecting a file shows what uses it. No scripts or fonts from other sites
+- **Dashboard** - all your code on one wall: every line of every file, coloured by when it last changed or by language. Zoom in until you can read it, type to light up every line that says something, drag through time to see it grow, and watch files glow as you or an agent edit them. No scripts or fonts from other sites
 - **Multi-repo** - index unlimited repos, search across all at once
-- **File watcher** - the daemon re-indexes files as they change, and catches up on changes made while it was not running
+- **File watcher** - the daemon re-indexes files about a second after they change, whoever changes them, and catches up on changes made while it was not running
 - **Terminal UI** - Bubble Tea progress bars, spinners, and a server dashboard
 - **REST API** - HTTP server for scripts, CI pipelines, and programmatic access
 - **Local-first, zero runtime** - static Go binaries in one download, no npm/pip/uv, Docker optional; retrieved context may be sent onward by your configured AI client
@@ -90,6 +90,9 @@ curl -fsSL https://raw.githubusercontent.com/cryskram/relith/main/uninstall.sh |
 
 # Daemon: REST API + dashboard + file watcher
 ./bin/relith serve
+
+# Or keep it running in the background, from every login on (Linux with systemd)
+./bin/relith service install
 ```
 
 > **macOS**: If Gatekeeper blocks the downloaded binary, run `xattr -d com.apple.quarantine /path/to/binary`.
@@ -107,6 +110,7 @@ Interactive commands (`index`, `remove`, `serve`) render a Bubble Tea TUI automa
 | `relith search <query>` | Full-text search across all indexed code |
 | `relith status` | Show indexing status with file/chunk counts |
 | `relith serve` | Start the daemon (REST API + dashboard + file watcher) |
+| `relith service install` | Keep the daemon running in the background, from every login on (`status`, `uninstall`; Linux with systemd) |
 | `relith install` | Configure the AI agents found on this machine |
 | `relith uninstall` | Remove Relith from their configuration |
 | `relith db vacuum` | Reclaim unused database space |
