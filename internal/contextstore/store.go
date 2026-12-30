@@ -287,11 +287,12 @@ func add(entries []Entry, e Entry, limit int) []Entry {
 }
 
 // Relevant returns the few active notes that matter most to an answer about
-// query showing the given documents: notes containing every word of query, in
-// one repository or, if repoID is 0, in all, then notes on one of these files,
-// notes containing some of the words, and notes on the closest folders. It also
-// returns how many notes on the files are left out.
-func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs []int64) (entries []Entry, left int, err error) {
+// query showing the given documents: notes on one of these files, then notes
+// that match query, in one repository or, if repoID is 0, in all, then notes on
+// the closest folders. With asked set, query is what somebody searches for, and
+// notes containing every word of it come first. It also returns how many notes
+// on the files are left out.
+func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs []int64, asked bool) (entries []Entry, left int, err error) {
 	matching, err := s.Search(ctx, repoID, query, MaxRelevant)
 	if err != nil {
 		return nil, 0, err
@@ -305,7 +306,9 @@ func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs
 		return nil, 0, err
 	}
 	partial := slices.IndexFunc(matching, func(e Entry) bool { return e.Partial })
-	if partial < 0 {
+	if !asked {
+		partial = 0
+	} else if partial < 0 {
 		partial = len(matching)
 	}
 	for _, e := range slices.Concat(matching[:partial], onFiles, matching[partial:], onFolders) {
