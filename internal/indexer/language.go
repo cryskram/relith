@@ -83,7 +83,6 @@ var extLangMap = map[string]string{
 	".less":       "Less",
 	".sass":       "Sass",
 	".xml":        "XML",
-	".svg":        "SVG",
 	".graphql":    "GraphQL",
 	".gql":        "GraphQL",
 	".proto":      "Protocol Buffers",

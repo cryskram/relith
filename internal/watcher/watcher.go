@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -199,7 +198,7 @@ func (w *Watcher) shouldSkip(relPath string) bool {
 	if base == ".gitignore" {
 		return false
 	}
-	if base == ".git" || (strings.HasPrefix(base, ".") && !info.IsDir()) {
+	if base == ".git" || (!info.IsDir() && indexer.SkipHidden(base)) {
 		return true
 	}
 	matcher := w.ignoreMatcher()

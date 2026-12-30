@@ -5,46 +5,38 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/git-pkgs/gitignore"
 )
 
+// skipDirs never hold a project's own code.
 var skipDirs = map[string]bool{
-	".git":         true,
-	"node_modules": true,
-	"vendor":       true,
-	"target":       true,
-	"build":        true,
-	"dist":         true,
-	"out":          true,
-	"bin":          true,
-	"obj":          true,
-	"__pycache__":  true,
-	".venv":        true,
-	"venv":         true,
-	".env":         true,
-	".mypy_cache":  true,
-	".cache":       true,
-	"__MACOSX":     true,
-	".hg":          true,
-	".svn":         true,
-	".idea":        true,
-	".vscode":      true,
-	".DS_Store":    true,
-	".sass-cache":  true,
-	"coverage":     true,
-	".next":        true,
-	".nuxt":        true,
+	".git": true, ".hg": true, ".svn": true,
+	"node_modules": true, "__pycache__": true, ".venv": true, "venv": true,
+	".mypy_cache": true, ".sass-cache": true, ".cache": true,
+	".next": true, ".nuxt": true, ".idea": true, ".vscode": true, "__MACOSX": true,
 }
 
-var binaryExts = map[string]bool{
+// outputDirs usually hold build output or dependencies, but are also ordinary
+// folder names. In a git repository .gitignore tells the two apart.
+var outputDirs = map[string]bool{
+	"vendor": true, "target": true, "build": true, "dist": true, "out": true,
+	"bin": true, "obj": true, "coverage": true,
+}
+
+// vendorMarkers are written into vendor directories by package managers.
+var vendorMarkers = []string{"modules.txt", "autoload.php"}
+
+// skipExts are media, archives, compiled files and other build artifacts.
+var skipExts = map[string]bool{
 	".o": true, ".so": true, ".dylib": true, ".dll": true,
 	".exe": true, ".bin": true, ".out": true, ".a": true, ".lib": true,
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".bmp": true,
-	".ico": true, ".webp": true, ".avif": true, ".tiff": true, ".tif": true,
-	".mp3": true, ".wav": true, ".ogg": true, ".flac": true, ".aac": true, ".wma": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".bmp": true, ".svg": true,
+	".ico": true, ".webp": true, ".avif": true, ".tiff": true, ".tif": true, ".heic": true, ".psd": true,
+	".mp3": true, ".wav": true, ".ogg": true, ".flac": true, ".aac": true, ".wma": true, ".m4a": true,
 	".mp4": true, ".avi": true, ".mkv": true, ".mov": true, ".wmv": true, ".webm": true,
 	".zip": true, ".tar": true, ".gz": true, ".bz2": true, ".xz": true, ".7z": true, ".rar": true,
 	".pdf": true, ".doc": true, ".docx": true, ".xls": true, ".xlsx": true, ".ppt": true, ".pptx": true,
@@ -53,6 +45,13 @@ var binaryExts = map[string]bool{
 	".deb": true, ".rpm": true, ".dmg": true, ".iso": true, ".img": true,
 	".log": true, ".dump": true, ".core": true,
 	".db": true, ".sqlite": true, ".sqlite3": true,
+	".lock": true, ".lockb": true, ".map": true, ".tsbuildinfo": true,
+}
+
+// lockfiles are the ones an extension does not give away.
+var lockfiles = map[string]bool{
+	"package-lock.json": true, "npm-shrinkwrap.json": true, "pnpm-lock.yaml": true,
+	"packages.lock.json": true, "go.sum": true, "go.work.sum": true, "gradle.lockfile": true, "package.resolved": true,
 }
 
 type FileInfo struct {
@@ -85,6 +84,7 @@ var highValueFiles = map[string]bool{
 type RepoIgnoreMatcher struct {
 	mu         sync.Mutex
 	root       string
+	isGit      bool
 	matcher    *gitignore.Matcher
 	loadedDirs map[string]struct{}
 }
@@ -94,8 +94,10 @@ func NewRepoIgnoreMatcher(rootPath string) (*RepoIgnoreMatcher, error) {
 	if err != nil {
 		return nil, err
 	}
+	_, gitErr := os.Stat(filepath.Join(rootPath, ".git"))
 	return &RepoIgnoreMatcher{
 		root:       rootPath,
+		isGit:      gitErr == nil,
 		matcher:    gitignore.New(rootPath),
 		loadedDirs: map[string]struct{}{".": {}},
 	}, nil
@@ -111,14 +113,14 @@ func (m *RepoIgnoreMatcher) IsIgnored(relPath string, isDir bool) (bool, error) 
 	if relPath == "." {
 		return false, nil
 	}
-	if isDir && skipDirs[filepath.Base(relPath)] {
+	if isDir && m.skipDir(relPath) {
 		return true, nil
 	}
 
 	parts := strings.Split(relPath, "/")
 	for i := 1; i < len(parts); i++ {
 		dir := strings.Join(parts[:i], "/")
-		if skipDirs[filepath.Base(dir)] || m.matcher.MatchPath(dir, true) {
+		if m.skipDir(dir) || m.matcher.MatchPath(dir, true) {
 			return true, nil
 		}
 		if _, loaded := m.loadedDirs[dir]; loaded {
@@ -130,6 +132,20 @@ func (m *RepoIgnoreMatcher) IsIgnored(relPath string, isDir bool) (bool, error) 
 		m.loadedDirs[dir] = struct{}{}
 	}
 	return m.matcher.MatchPath(relPath, isDir), nil
+}
+
+func (m *RepoIgnoreMatcher) skipDir(relPath string) bool {
+	name := filepath.Base(relPath)
+	if skipDirs[name] {
+		return true
+	}
+	if !outputDirs[name] {
+		return false
+	}
+	return !m.isGit || slices.ContainsFunc(vendorMarkers, func(marker string) bool {
+		_, err := os.Stat(filepath.Join(m.root, filepath.FromSlash(relPath), marker))
+		return err == nil
+	})
 }
 
 // EnterDirectory loads ignore rules for a directory after its parent rules
@@ -226,9 +242,15 @@ func indexable(relPath string, info fs.FileInfo, maxFileSize int64) bool {
 		return false
 	}
 	name := strings.ToLower(filepath.Base(relPath))
-	return !strings.HasPrefix(name, ".") &&
-		!binaryExts[filepath.Ext(name)] &&
+	return !SkipHidden(name) && !skipExts[filepath.Ext(name)] && !lockfiles[name] &&
 		!strings.HasSuffix(name, ".min.js") && !strings.HasSuffix(name, ".min.css")
+}
+
+// SkipHidden reports whether a dotfile stays out of the index. Dotfiles written
+// in a programming language, like .eslintrc.js, are code; .env files hold secrets
+// whatever their extension.
+func SkipHidden(name string) bool {
+	return strings.HasPrefix(name, ".") && (strings.HasPrefix(name, ".env") || !codeLangs[DetectLanguage(name)])
 }
 
 func addNestedIgnoreFile(matcher *gitignore.Matcher, dir, relDir string) error {
