@@ -54,7 +54,7 @@ make sqlc         # regenerate sqlc code after editing sql/ queries
 | `internal/git` | git-aware context tools (commits, blame, diffs) |
 | `internal/indexer` | Walk → chunk → extract → graph pipeline |
 | `internal/mcp` | MCP server (JSON-RPC over stdio, including shared-context tools) |
-| `internal/reasoning` | `trace_context` hybrid retrieval engine |
+| `internal/reasoning` | Hybrid retrieval behind `/v1/reason` |
 | `internal/search` | FTS5 search |
 | `sql/migrations` | Goose SQL migrations |
 
@@ -88,10 +88,11 @@ sqlc generate    # or: make sqlc
 
 ## Adding an MCP tool
 
-1. Implement the handler in `internal/mcp/tools.go` following the existing `handleX` pattern.
-2. Describe it in `internal/mcp/tool_definitions.go` and register it in `Server.registerTools` (`internal/mcp/server.go`).
-3. Keep the output short and put a limit on every listing.
-4. Document the tool in the README tool table.
+1. Check first that no existing tool can answer the question: every description costs each session, so the whole list stays below 7,000 bytes.
+2. Implement the handler in `internal/mcp` following the existing `handleX` pattern.
+3. Describe it in `internal/mcp/tool_definitions.go` and register it in `Server.registerTools` (`internal/mcp/server.go`).
+4. Keep the output short, put a limit on every listing and give the total if it is cut.
+5. Document the tool in the README tool table.
 
 ## Benchmarks
 

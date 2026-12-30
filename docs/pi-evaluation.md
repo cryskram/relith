@@ -21,11 +21,8 @@ For Pi, keep the server deferred but expose a small, useful core directly. Add t
 ```json
 "toolExposure": {
   "search_code": "direct",
-  "trace_context": "direct",
-  "get_context_bundle": "direct",
-  "get_file_content": "direct",
   "find_symbol": "direct",
-  "search_context": "direct",
+  "get_file_content": "direct",
   "save_context": "direct"
 }
 ```

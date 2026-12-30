@@ -41,10 +41,10 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 
 ## Features
 
-- **MCP-native** - 25 tools for AI assistants: code search/navigation, graph queries, Git history, and explicit project-context save/search/archive
+- **MCP-native** - nine tools for AI assistants: code search, symbols with their callers, file links, Git history, and shared project notes
 - **Small answers** - results carry line numbers and `get_file_content` reads line ranges, so agents fetch the part they need instead of whole files
-- **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), per-line blame, and full patches between any two refs
-- **Cross-file reasoning** - one `trace_context` bundle combining FTS search + symbol matches + references + graph neighbors
+- **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), the commits behind any range of lines, and full patches between any two refs
+- **One question, one answer** - a function comes with its source, every caller by name, and the places that pass it as a value
 - **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges
 - **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; relevant notes appear in other answers unasked and say when their file has changed since. Semantic retrieval is planned for v0.9.
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
@@ -121,29 +121,25 @@ relith install --agent=cursor  # or target a specific one
 relith install --agent=code    # Claude Code
 ```
 
-### Git-aware tools
+### Tools
 
-On any repo that's a git worktree, the AI can also ask:
+Nine tools, one for each thing an assistant can start from:
 
-| Tool | Answer |
-|------|--------|
-| `get_recent_commits` | What's been done recently (hash, author, date, message) |
-| `get_file_history` | What has this file been through |
-| `get_blame` | Who owns each line of this file |
-| `get_diff` | Exactly what a commit / PR changed (stat + patch) |
+| Tool | Question it answers |
+|------|---------------------|
+| `search_code` | Where is X? How does X work? What did earlier agents note about it? |
+| `find_symbol` | What is this function, who calls it, and where else is it used? |
+| `get_file_content` | What do these lines say? |
+| `get_file_outline` | What is in this file, what does it use, and what uses it? |
+| `get_overview` | Which repositories are there, and how is one laid out? |
+| `get_history` | When, why and by whom was this repository, file or line changed? |
+| `get_diff` | What did a commit or branch change? |
+| `save_context` | Remember this for the next agent, or correct a note |
+| `archive_context` | This note no longer holds |
 
-These shell out to your system `git`, so they always match the repo's real state.
+`get_history` and `get_diff` use your system `git`, so they always match the repo's real state.
 
-### Full tool list
-
-| Category | Tools |
-|----------|-------|
-| **Search** | `search_code`, `find_symbol`, `find_references`, `find_callers`, `find_callees` |
-| **Files** | `get_file_content`, `get_file_outline`, `get_file_tree`, `get_repo_summary` |
-| **Graph** | `get_related_files`, `list_hub_files`, `query_graph`, `get_architecture`, `trace_dependency` |
-| **Git** | `get_recent_commits`, `get_file_history`, `get_blame`, `get_diff` |
-| **Reasoning** | `trace_context`, `get_context_bundle`, `get_symbol_definition`, `list_repositories` |
-| **Shared context** | `save_context`, `search_context`, `archive_context` |
+Versions up to v0.7 had more tools. Calling one that is gone returns an error that names its replacement. Permission rules and settings that list tools by name need the new names.
 
 ### Manual setup
 
@@ -156,12 +152,12 @@ These shell out to your system `git`, so they always match the repo's real state
 
 ## Shared project context
 
-Relith can persist curated, repo-scoped notes that every MCP client using the same local data directory can retrieve. Search, file, outline, definition and context tools add up to three relevant notes to their answers, so agents see them without asking.
+Relith can persist curated, repo-scoped notes that every MCP client using the same local data directory can retrieve. `search_code`, `find_symbol`, `get_file_content` and `get_file_outline` add up to three relevant notes to their answers, so agents see them without asking. `search_code` also finds notes by their words and shows those that contain all of them in full.
 
 ```text
 save_context(repo_name, kind, title, content, path?, source?)
 save_context(repo_name, id, ...)        # update a note
-search_context(repo_name, query, max_results?)
+search_code(query, repo_name?)          # find notes and code
 archive_context(repo_name, id)
 ```
 
