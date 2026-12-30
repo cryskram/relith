@@ -17,7 +17,6 @@ import (
 	"github.com/cryskram/relith/internal/config"
 	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
-	"github.com/cryskram/relith/internal/reasoning"
 	"github.com/cryskram/relith/internal/search"
 )
 
@@ -30,7 +29,6 @@ type Server struct {
 	db           *sql.DB
 	queries      *db.Queries
 	searcher     *search.Searcher
-	reasoner     *reasoning.Engine
 	contextStore *contextstore.Store
 	clientName   string
 	reader       io.Reader
@@ -57,8 +55,6 @@ func NewServer(database *sql.DB, log *slog.Logger, cfg config.Config) *Server {
 		tools:        make(map[string]ToolHandler),
 		resources:    make(map[string]ResourceHandler),
 	}
-	s.reasoner = reasoning.New(database, log, s.searcher)
-
 	s.registerTools()
 	s.registerResources()
 	return s
@@ -70,12 +66,9 @@ func (s *Server) registerTools() {
 	s.tools["list_repositories"] = s.handleListRepos
 	s.tools["get_repo_summary"] = s.handleGetRepoSummary
 	s.tools["save_context"] = s.handleSaveContext
-	s.tools["search_context"] = s.handleSearchContext
 	s.tools["archive_context"] = s.handleArchiveContext
 	s.tools["find_symbol"] = s.handleFindSymbol
 	s.tools["find_references"] = s.handleFindReferences
-	s.tools["trace_context"] = s.handleTraceContext
-	s.tools["get_context_bundle"] = s.handleGetContextBundle
 	s.tools["get_file_outline"] = s.handleGetFileOutline
 	s.tools["get_symbol_definition"] = s.handleGetSymbolDefinition
 	s.tools["find_callees"] = s.handleFindCallees
@@ -150,7 +143,7 @@ func (s *Server) dispatch(ctx context.Context, req JSONRPCRequest) {
 // instructions reach the model through the client, in every session.
 const instructions = `Relith searches the code indexed on this machine, across repositories, and keeps notes that all agents share.
 
-Look things up here before reading many files: get_context_bundle or search_code for a question, find_symbol for a name. Before changing unfamiliar code, call search_context for notes.
+Look things up here before reading many files: search_code for a question, find_symbol for a name. Before changing unfamiliar code, call search_code, which also finds notes.
 
 Call save_context when you learn something the next agent needs and the code does not show: a decision and its reason, a convention, a gotcha. Set path to the file or folder it concerns.
 
@@ -208,6 +201,10 @@ func (s *Server) handleToolsCall(ctx context.Context, req JSONRPCRequest) {
 		return
 	}
 
+	if hint := removedTools[callReq.Name]; hint != "" {
+		s.writeJSON(JSONRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: s.errorContent(hint)})
+		return
+	}
 	handler, ok := s.tools[callReq.Name]
 	if !ok {
 		s.writeJSON(JSONRPCResponse{

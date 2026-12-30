@@ -5,16 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
 	"github.com/cryskram/relith/internal/indexer"
-	"github.com/cryskram/relith/internal/reasoning"
 	"github.com/cryskram/relith/internal/search"
 )
 
@@ -58,14 +57,14 @@ func (s *Server) findRepo(ctx context.Context, repoName string) (db.Repository, 
 	return db.Repository{}, fmt.Errorf("repository not found: %s; use list_repositories to find the registered name", repoName)
 }
 
-// repoFilter resolves the optional repo_name parameter to the registered name.
-func (s *Server) repoFilter(ctx context.Context, params map[string]any) (string, error) {
+// repoFilter resolves the optional repo_name parameter. Without it, the result
+// is empty.
+func (s *Server) repoFilter(ctx context.Context, params map[string]any) (db.Repository, error) {
 	name := strParam(params, "repo_name")
 	if name == "" {
-		return "", nil
+		return db.Repository{}, nil
 	}
-	repo, err := s.findRepo(ctx, name)
-	return repo.Name, err
+	return s.findRepo(ctx, name)
 }
 
 // findFile resolves the repo_name and path parameters.
@@ -90,11 +89,11 @@ func (s *Server) findDocument(ctx context.Context, repo db.Repository, path stri
 }
 
 // none explains an empty result, which may just mean nothing is indexed yet.
-func (s *Server) none(ctx context.Context, message string) CallToolResult {
+func (s *Server) none(ctx context.Context, message, notes string) CallToolResult {
 	if repos, err := s.queries.ListRepos(ctx); err == nil && len(repos) == 0 {
 		message += " (" + noReposHelp + ")"
 	}
-	return s.textContent(message)
+	return s.textContent(message + "\n" + notes)
 }
 
 // writeCut tells the client that a listing stopped at max_results.
@@ -109,30 +108,55 @@ func (s *Server) handleSearchCode(ctx context.Context, params map[string]any) Ca
 	if query == "" {
 		return s.errorContent("query is required")
 	}
-	repoName, err := s.repoFilter(ctx, params)
+	repo, err := s.repoFilter(ctx, params)
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
-	results, err := s.searcher.SearchWithFilters(ctx, query, intParam(params, "max_results", 20), search.Filters{
-		RepoName: repoName,
-		Language: strParam(params, "language"),
+	files, total, err := s.searcher.SearchFiles(ctx, query, max(intParam(params, "max_results", 5), 1), search.Filters{
+		RepoName:   repo.Name,
+		Language:   strParam(params, "language"),
+		PathPrefix: strParam(params, "path"),
 	})
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
-	if len(results) == 0 {
-		return s.none(ctx, "No results found.")
+	var docIDs []int64
+	for _, f := range files {
+		docIDs = append(docIDs, f.DocumentID)
+	}
+	notes := s.writeNotes(ctx, repo.ID, query, docIDs, true)
+	if len(files) == 0 {
+		return s.none(ctx, "No results found in code.", notes)
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Found %d result(s):\n", len(results))
-	var docIDs []int64
-	for _, r := range results {
-		fmt.Fprintf(&sb, "\n[%s] %s:%d\n%s\n", r.RepoName, r.Path, r.Line, r.Content)
-		docIDs = append(docIDs, r.DocumentID)
+	fmt.Fprintf(&sb, "Showing %d of %d files, best first:\n", len(files), total)
+	for _, f := range files {
+		partial := ""
+		if f.Partial {
+			partial = " (partial: only some of the words)"
+		}
+		fmt.Fprintf(&sb, "\n[%s] %s:%d%s\n%s\n", f.RepoName, f.Path, f.Line, partial, strings.TrimRight(f.Content, "\n"))
+		if len(f.MoreLines) > 0 {
+			fmt.Fprintf(&sb, "(also at line %s)\n", lineList(f.MoreLines))
+		}
 	}
-	sb.WriteString(notesText(s.notes(ctx, query, docIDs...)))
-	return s.textContent(sb.String())
+	return s.textContent(sb.String() + notes)
+}
+
+// maxLineList bounds how many line numbers lineList names.
+const maxLineList = 8
+
+func lineList(lines []int) string {
+	var parts []string
+	for _, line := range lines[:min(len(lines), maxLineList)] {
+		parts = append(parts, strconv.Itoa(line))
+	}
+	list := strings.Join(parts, ", ")
+	if more := len(lines) - maxLineList; more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return list
 }
 
 func (s *Server) handleFindReferences(ctx context.Context, params map[string]any) CallToolResult {
@@ -140,17 +164,17 @@ func (s *Server) handleFindReferences(ctx context.Context, params map[string]any
 	if name == "" {
 		return s.errorContent("name is required")
 	}
-	repoName, err := s.repoFilter(ctx, params)
+	repo, err := s.repoFilter(ctx, params)
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
 	maxResults := intParam(params, "max_results", 50)
-	rows, err := s.queries.FindRefs(ctx, db.FindRefsParams{Prefix: name, RepoName: repoName, MaxResults: int64(maxResults)})
+	rows, err := s.queries.FindRefs(ctx, db.FindRefsParams{Prefix: name, RepoName: repo.Name, MaxResults: int64(maxResults)})
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("find references: %v", err))
 	}
 	if len(rows) == 0 {
-		return s.none(ctx, "No references found matching: "+name)
+		return s.none(ctx, "No references found matching: "+name, "")
 	}
 
 	var sb strings.Builder
@@ -167,19 +191,19 @@ func (s *Server) handleFindSymbol(ctx context.Context, params map[string]any) Ca
 	if name == "" {
 		return s.errorContent("name is required")
 	}
-	repoName, err := s.repoFilter(ctx, params)
+	repo, err := s.repoFilter(ctx, params)
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
 	maxResults := intParam(params, "max_results", 50)
 	rows, err := s.queries.FindSymbols(ctx, db.FindSymbolsParams{
-		Prefix: name, RepoName: repoName, Kind: strParam(params, "kind"), MaxResults: int64(maxResults),
+		Prefix: name, RepoName: repo.Name, Kind: strParam(params, "kind"), MaxResults: int64(maxResults),
 	})
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("find symbols: %v", err))
 	}
 	if len(rows) == 0 {
-		return s.none(ctx, "No symbols found matching: "+name)
+		return s.none(ctx, "No symbols found matching: "+name, "")
 	}
 
 	var sb strings.Builder
@@ -198,13 +222,13 @@ func (s *Server) exactSymbols(ctx context.Context, params map[string]any) ([]db.
 	if name == "" {
 		return nil, errors.New("name is required")
 	}
-	repoName, err := s.repoFilter(ctx, params)
+	repo, err := s.repoFilter(ctx, params)
 	if err != nil {
 		return nil, err
 	}
 	// Results are ordered by length, so exact matches come first.
 	rows, err := s.queries.FindSymbols(ctx, db.FindSymbolsParams{
-		Prefix: name, RepoName: repoName, Kind: strings.ToLower(strParam(params, "kind")), MaxResults: 200,
+		Prefix: name, RepoName: repo.Name, Kind: strings.ToLower(strParam(params, "kind")), MaxResults: 200,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("find symbols: %w", err)
@@ -225,7 +249,7 @@ func (s *Server) handleGetSymbolDefinition(ctx context.Context, params map[strin
 	}
 	name := strParam(params, "name")
 	if len(rows) == 0 {
-		return s.none(ctx, "No symbol definitions found matching: "+name)
+		return s.none(ctx, "No symbol definitions found matching: "+name, "")
 	}
 
 	var sb strings.Builder
@@ -241,7 +265,7 @@ func (s *Server) handleGetSymbolDefinition(ctx context.Context, params map[strin
 		}
 		sb.WriteString(lineWindow(content, int(row.Line), 3, 15))
 	}
-	sb.WriteString(notesText(s.notes(ctx, name, docIDs...)))
+	sb.WriteString(s.notes(ctx, 0, name, docIDs...))
 	return s.textContent(sb.String())
 }
 
@@ -278,7 +302,7 @@ func (s *Server) handleFindCallees(ctx context.Context, params map[string]any) C
 		}
 	}
 	if sb.Len() == 0 {
-		return s.none(ctx, "No callees found for: "+name)
+		return s.none(ctx, "No callees found for: "+name, "")
 	}
 	return s.textContent(fmt.Sprintf("Calls made in the file(s) defining %q:\n%s", name, sb.String()))
 }
@@ -308,19 +332,19 @@ func (s *Server) handleFindCallers(ctx context.Context, params map[string]any) C
 	if name == "" {
 		return s.errorContent("name is required")
 	}
-	repoName, err := s.repoFilter(ctx, params)
+	repo, err := s.repoFilter(ctx, params)
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
 	maxResults := intParam(params, "max_results", 20)
 	// Ordered by length, so calls of exactly this name come first.
-	rows, err := s.queries.FindRefs(ctx, db.FindRefsParams{Prefix: name, RepoName: repoName, MaxResults: int64(maxResults)})
+	rows, err := s.queries.FindRefs(ctx, db.FindRefsParams{Prefix: name, RepoName: repo.Name, MaxResults: int64(maxResults)})
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("find callers: %v", err))
 	}
 	rows = slices.DeleteFunc(rows, func(r db.FindRefsRow) bool { return r.Name != name })
 	if len(rows) == 0 {
-		return s.none(ctx, "No callers found for: "+name)
+		return s.none(ctx, "No callers found for: "+name, "")
 	}
 
 	var sb strings.Builder
@@ -329,25 +353,6 @@ func (s *Server) handleFindCallers(ctx context.Context, params map[string]any) C
 	}
 	writeCut(&sb, len(rows), maxResults)
 	return s.textContent(fmt.Sprintf("Callers of %q:\n%s", name, sb.String()))
-}
-
-func (s *Server) handleTraceContext(ctx context.Context, params map[string]any) CallToolResult {
-	query := strParam(params, "query")
-	if query == "" {
-		return s.errorContent("query is required")
-	}
-
-	repoName, err := s.repoFilter(ctx, params)
-	if err != nil {
-		return s.errorContent(err.Error())
-	}
-	maxResults := intParam(params, "max_results", 8)
-	bundle, err := s.reasoner.Trace(ctx, reasoning.TraceRequest{Query: query, RepoName: repoName, MaxResults: maxResults})
-	if err != nil {
-		return s.errorContent(fmt.Sprintf("trace context failed: %v", err))
-	}
-	bundle.Notes = s.notes(ctx, strings.Join(bundle.FocusTerms, " "), shownDocuments(bundle, math.MaxInt)...)
-	return s.textContent(bundle.Text())
 }
 
 func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any) CallToolResult {
@@ -366,7 +371,7 @@ func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any
 			return s.errorContent(fmt.Sprintf("read outline: %v", err))
 		}
 	}
-	sb.WriteString(notesText(s.notes(ctx, "", doc.ID)))
+	sb.WriteString(s.notes(ctx, repo.ID, "", doc.ID))
 	return s.textContent(sb.String())
 }
 
@@ -410,7 +415,7 @@ func (s *Server) handleGetFileContent(ctx context.Context, params map[string]any
 
 	var sb strings.Builder
 	// Notes go first: below the code they would look like a part of it.
-	fmt.Fprintf(&sb, "File: %s (lines %d-%d of %d)\n%s\n", doc.Path, start, end, len(lines), notesText(s.notes(ctx, "", doc.ID)))
+	fmt.Fprintf(&sb, "File: %s (lines %d-%d of %d)\n%s\n", doc.Path, start, end, len(lines), s.notes(ctx, repo.ID, "", doc.ID))
 	sb.WriteString(strings.Join(lines[start-1:end], "\n"))
 	if end-start+1 == maxFileLines && end < len(lines) {
 		fmt.Fprintf(&sb, "\n\n(cut after %d lines; continue with start_line=%d)", maxFileLines, end+1)
@@ -482,23 +487,6 @@ func (s *Server) handleSaveContext(ctx context.Context, params map[string]any) C
 		return s.errorContent(fmt.Sprintf("save context: %v", err))
 	}
 	return s.jsonContent(entry)
-}
-
-func (s *Server) handleSearchContext(ctx context.Context, params map[string]any) CallToolResult {
-	repoName := strParam(params, "repo_name")
-	query := strParam(params, "query")
-	if repoName == "" || query == "" {
-		return s.errorContent("repo_name and query are required")
-	}
-	repo, err := s.findRepo(ctx, repoName)
-	if err != nil {
-		return s.errorContent(err.Error())
-	}
-	entries, err := s.contextStore.Search(ctx, repo.ID, query, intParam(params, "max_results", contextstore.DefaultSearchLimit))
-	if err != nil {
-		return s.errorContent(fmt.Sprintf("search context: %v", err))
-	}
-	return s.jsonContent(entries)
 }
 
 func (s *Server) handleArchiveContext(ctx context.Context, params map[string]any) CallToolResult {

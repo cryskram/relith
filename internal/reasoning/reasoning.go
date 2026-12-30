@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -51,7 +50,6 @@ type TraceBundle struct {
 	References   []RefHit        `json:"references,omitempty"`
 	RelatedFiles []FileHit       `json:"related_files,omitempty"`
 	RelatedEdges []EdgeHit       `json:"related_edges,omitempty"`
-	Notes        []string        `json:"unverified_notes_from_other_agents,omitempty"` // filled in by the MCP server
 }
 
 type SymbolHit struct {
@@ -317,16 +315,6 @@ func (e *Engine) collectSearchHits(ctx context.Context, query string, terms []st
 		out = out[:limit]
 	}
 	return out, nil
-}
-
-// Text renders the bundle for a language model: compact, and without the HTML
-// escaping that would garble code.
-func (b TraceBundle) Text() string {
-	var sb strings.Builder
-	enc := json.NewEncoder(&sb)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(b)
-	return sb.String()
 }
 
 func extractTerms(q string) []string {

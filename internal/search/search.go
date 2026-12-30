@@ -59,8 +59,9 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 // predicates into the SQL so that LIMIT applies after filtering. Input that
 // merely looks like FTS5 syntax falls back to a plain-text search.
 //
-// If too few chunks contain every word of a plain query, chunks containing some
-// of the words follow, marked as partial.
+// If too few chunks contain every word of a plain query, chunks that lack only
+// filler words follow, then chunks containing some of the words, marked as
+// partial.
 func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit int, filters Filters) ([]Result, error) {
 	if limit <= 0 {
 		limit = s.cfg.MaxResults
