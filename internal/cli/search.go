@@ -45,7 +45,11 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		for i, r := range results {
-			fmt.Fprintf(w, "%d.\t%s:%d\t[%s]\n", i+1, r.Path, r.Line, r.RepoName)
+			partial := ""
+			if r.Partial {
+				partial = " (only some of the words)"
+			}
+			fmt.Fprintf(w, "%d.\t%s:%d\t[%s]%s\n", i+1, r.Path, r.Line, r.RepoName, partial)
 			fmt.Fprintf(w, "\t%s\n", truncateForDisplay(r.Content, 120))
 			fmt.Fprintln(w, "\t")
 		}

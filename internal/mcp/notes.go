@@ -16,10 +16,10 @@ const (
 // query showing the given documents. The answer is worth more than its notes,
 // so a failure is only logged.
 func (s *Server) notes(ctx context.Context, query string, docIDs ...int64) []string {
-	entries, err := s.contextStore.Relevant(ctx, query, docIDs)
+	entries, err := s.contextStore.Relevant(ctx, 0, query, docIDs)
 	if err != nil && query != "" {
 		// Code is often not a valid full-text query. Notes on the files remain.
-		entries, err = s.contextStore.Relevant(ctx, "", docIDs)
+		entries, err = s.contextStore.Relevant(ctx, 0, "", docIDs)
 	}
 	if err != nil {
 		s.logger.Warn("find notes", "err", err)

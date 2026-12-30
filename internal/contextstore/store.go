@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -26,7 +27,6 @@ import (
 
 const (
 	DefaultSearchLimit = 5
-	MaxSearchLimit     = 20
 	MaxRelevant        = 3
 	MaxTitleRunes      = 200
 	MaxContentBytes    = 8 * 1024
@@ -61,7 +61,8 @@ type Entry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Commit    string    `json:"commit,omitempty"` // checked out when the note was saved
 	Stale     string    `json:"stale,omitempty"`  // why the note may no longer hold
-	Relevance float64   `json:"relevance,omitempty"`
+	Partial   bool      `json:"-"`                // only some of the words searched for were found
+	Matched   bool      `json:"-"`                // found by its words, not only by its path
 }
 
 // SaveRequest describes a new note or, with an ID, changes to an existing one:
@@ -199,7 +200,7 @@ func staleness(repoPath, relPath, fileHash, commit string) string {
 	return reason
 }
 
-// entryColumns are what query expects first, followed by the relevance.
+// entryColumns are what query expects.
 const entryColumns = `e.id, r.name, e.kind, e.title, e.content, e.path, e.source,
 	e.author, e.status, e.created_at, e.updated_at, e.commit_hash, e.file_hash, r.path`
 
@@ -217,7 +218,7 @@ func (s *Store) query(ctx context.Context, query string, args ...any) ([]Entry, 
 		if err := rows.Scan(
 			&entry.ID, &entry.RepoName, &entry.Kind, &entry.Title, &entry.Content,
 			&entry.Path, &entry.Source, &entry.Author, &entry.Status,
-			&entry.CreatedAt, &entry.UpdatedAt, &entry.Commit, &fileHash, &repoPath, &entry.Relevance,
+			&entry.CreatedAt, &entry.UpdatedAt, &entry.Commit, &fileHash, &repoPath,
 		); err != nil {
 			return nil, err
 		}
@@ -230,7 +231,7 @@ func (s *Store) query(ctx context.Context, query string, args ...any) ([]Entry, 
 // get returns an active entry.
 func (s *Store) get(ctx context.Context, repoID, id int64) (Entry, error) {
 	entries, err := s.query(ctx, `
-		SELECT `+entryColumns+`, 0
+		SELECT `+entryColumns+`
 		FROM context_entries e
 		JOIN repositories r ON r.id = e.repo_id
 		WHERE e.repo_id = ? AND e.id = ? AND e.status = 'active'`, repoID, id)
@@ -243,42 +244,80 @@ func (s *Store) get(ctx context.Context, repoID, id int64) (Entry, error) {
 	return entries[0], nil
 }
 
+// Search finds active notes by their words, in one repository or, if repoID is
+// 0, in all. It follows the same rules as code search: notes containing every
+// word come first, then notes containing some of them, marked as partial.
 func (s *Store) Search(ctx context.Context, repoID int64, query string, limit int) ([]Entry, error) {
-	matchQuery := search.BuildMatchQuery(query)
-	if matchQuery == "" {
-		return []Entry{}, nil
-	}
 	if limit <= 0 {
 		limit = DefaultSearchLimit
 	}
-	if limit > MaxSearchLimit {
-		limit = MaxSearchLimit
-	}
-
-	entries, err := s.query(ctx, `
-		SELECT `+entryColumns+`, -bm25(context_entries_fts)
-		FROM context_entries_fts
-		JOIN context_entries e ON e.id = context_entries_fts.rowid
-		JOIN repositories r ON r.id = e.repo_id
-		WHERE context_entries_fts MATCH ?
-			AND e.repo_id = ?
-			AND e.status = 'active'
-		ORDER BY bm25(context_entries_fts), e.updated_at DESC
-		LIMIT ?`, matchQuery, repoID, limit)
+	entries := []Entry{}
+	err := search.EachPass(query, func(p search.Pass) (bool, error) {
+		found, err := s.query(ctx, `
+			SELECT `+entryColumns+`
+			FROM context_entries_fts
+			JOIN context_entries e ON e.id = context_entries_fts.rowid
+			JOIN repositories r ON r.id = e.repo_id
+			WHERE context_entries_fts MATCH ?
+				AND (? = 0 OR e.repo_id = ?)
+				AND e.status = 'active'
+			ORDER BY bm25(context_entries_fts), e.updated_at DESC, e.id DESC
+			LIMIT ?`, p.Match, repoID, repoID, limit)
+		if err != nil {
+			return false, err
+		}
+		for _, e := range found {
+			e.Matched, e.Partial = true, p.Partial
+			entries = add(entries, e, limit)
+		}
+		return len(entries) == limit, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("search context entries: %w", err)
 	}
 	return entries, nil
 }
 
-// Relevant returns the few active notes that matter most to an answer showing
-// the given documents: notes on one of these files, then notes in their
-// repositories that match query, if any, then notes on the closest folders.
-func (s *Store) Relevant(ctx context.Context, query string, docIDs []int64) ([]Entry, error) {
-	matchQuery := search.BuildMatchQuery(query)
-	if matchQuery == "" {
-		matchQuery = `""` // matches nothing
+// add appends a note unless it is there already or limit is reached.
+func add(entries []Entry, e Entry, limit int) []Entry {
+	if len(entries) >= limit || slices.ContainsFunc(entries, func(other Entry) bool { return other.ID == e.ID }) {
+		return entries
 	}
+	return append(entries, e)
+}
+
+// Relevant returns the few active notes that matter most to an answer about
+// query showing the given documents: notes on one of these files, then notes
+// that match query, in one repository or, if repoID is 0, in all, then notes on
+// the closest folders.
+func (s *Store) Relevant(ctx context.Context, repoID int64, query string, docIDs []int64) ([]Entry, error) {
+	matching, err := s.Search(ctx, repoID, query, MaxRelevant)
+	if err != nil {
+		return nil, err
+	}
+	onFiles, err := s.attached(ctx, docIDs, "f.path = e.path")
+	if err != nil {
+		return nil, err
+	}
+	onFolders, err := s.attached(ctx, docIDs, "SUBSTR(f.path, 1, LENGTH(e.path) + 1) = e.path || '/'")
+	if err != nil {
+		return nil, err
+	}
+	for i, e := range onFiles {
+		if match := slices.IndexFunc(matching, func(m Entry) bool { return m.ID == e.ID }); match >= 0 {
+			onFiles[i] = matching[match]
+		}
+	}
+	entries := []Entry{}
+	for _, e := range slices.Concat(onFiles, matching, onFolders) {
+		entries = add(entries, e, MaxRelevant)
+	}
+	return entries, nil
+}
+
+// attached returns notes whose path relates to one of the documents, files f in
+// the condition, as described.
+func (s *Store) attached(ctx context.Context, docIDs []int64, condition string) ([]Entry, error) {
 	ids, err := json.Marshal(docIDs)
 	if err != nil {
 		return nil, err
@@ -287,25 +326,16 @@ func (s *Store) Relevant(ctx context.Context, query string, docIDs []int64) ([]E
 		WITH files AS (
 			SELECT repo_id, REPLACE(path, '\', '/') AS path
 			FROM documents WHERE id IN (SELECT value FROM json_each(?))
-		), ranked AS (
-			SELECT id, CASE
-				WHEN EXISTS (SELECT 1 FROM files f WHERE f.repo_id = n.repo_id AND f.path = n.path) THEN 1
-				WHEN id IN (SELECT rowid FROM context_entries_fts WHERE context_entries_fts MATCH ?) THEN 2
-				WHEN EXISTS (SELECT 1 FROM files f WHERE f.repo_id = n.repo_id
-					AND SUBSTR(f.path, 1, LENGTH(n.path) + 1) = n.path || '/') THEN 3
-			END AS place
-			FROM context_entries n
-			WHERE status = 'active' AND repo_id IN (SELECT repo_id FROM files)
 		)
-		SELECT `+entryColumns+`, 0
-		FROM ranked
-		JOIN context_entries e ON e.id = ranked.id
+		SELECT `+entryColumns+`
+		FROM context_entries e
 		JOIN repositories r ON r.id = e.repo_id
-		WHERE place IS NOT NULL
-		ORDER BY place, LENGTH(e.path) DESC, e.updated_at DESC, e.id DESC
-		LIMIT ?`, string(ids), matchQuery, MaxRelevant)
+		WHERE e.status = 'active' AND e.path != ''
+			AND EXISTS (SELECT 1 FROM files f WHERE f.repo_id = e.repo_id AND `+condition+`)
+		ORDER BY LENGTH(e.path) DESC, e.updated_at DESC, e.id DESC
+		LIMIT ?`, string(ids), MaxRelevant)
 	if err != nil {
-		return nil, fmt.Errorf("find relevant context entries: %w", err)
+		return nil, fmt.Errorf("find context entries by path: %w", err)
 	}
 	return entries, nil
 }

@@ -66,12 +66,45 @@ func escapeFTS5Term(term string) string {
 	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
 }
 
-// BuildMatchQuery prepares plain-language input for FTS5. Uppercase boolean
-// operators, balanced quoted phrases, prefix wildcards, unary signs, and an
-// explicit `fts:` prefix select raw FTS syntax; ordinary code punctuation is
-// escaped as plain text. It is shared with other local full-text indexes.
-func BuildMatchQuery(input string) string {
-	return buildMatchQuery(input)
+// Pass is one attempt at finding what a query asks for.
+type Pass struct {
+	Match   string // FTS5 match expression
+	Words   string // the words it looks for
+	Partial bool   // it does not require every word of the query
+}
+
+// EachPass calls try with one attempt after the other until one says that
+// enough was found: first every word, then all but filler words, then any of
+// the longer words. Uppercase boolean operators, balanced quoted phrases, prefix
+// wildcards, unary signs and an `fts:` prefix select FTS5 syntax, which is only
+// tried as written, or as plain text if it turns out to be invalid. Code search
+// and saved notes share these rules.
+func EachPass(query string, try func(Pass) (enough bool, err error)) error {
+	match := buildMatchQuery(query)
+	if match == "" {
+		return nil
+	}
+	enough, err := try(Pass{Match: match, Words: query})
+	if err != nil && !isRawQuery(query) {
+		if plain := plainMatchQuery(query); plain != match {
+			_, err = try(Pass{Match: plain, Words: query})
+			return err
+		}
+	}
+	if err != nil || enough || !isPlainQuery(query) {
+		return err
+	}
+	words := partialWords(query)
+	for i, operator := range []string{" AND ", " OR "} {
+		if len(words) <= i { // a single word is the same either way
+			return nil
+		}
+		enough, err := try(Pass{Match: joinWords(words, operator), Words: strings.Join(words, " "), Partial: true})
+		if err != nil || enough {
+			return err
+		}
+	}
+	return nil
 }
 
 func buildMatchQuery(input string) string {

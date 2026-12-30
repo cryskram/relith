@@ -3,8 +3,10 @@ package search
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -60,105 +62,92 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 // If too few chunks contain every word of a plain query, chunks containing some
 // of the words follow, marked as partial.
 func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit int, filters Filters) ([]Result, error) {
-	matchQuery := buildMatchQuery(query)
-	if matchQuery == "" {
-		return nil, nil
-	}
 	if limit <= 0 {
 		limit = s.cfg.MaxResults
 	}
 	if limit < 1 {
 		limit = 10
 	}
-	results, err := s.run(ctx, matchQuery, query, limit, filters)
-	if err != nil && !isRawQuery(query) {
-		if plain := plainMatchQuery(query); plain != matchQuery {
-			return s.run(ctx, plain, query, limit, filters)
-		}
-	}
-	if err != nil || len(results) >= limit || !isPlainQuery(query) {
-		return results, err
-	}
-	return s.addPartial(ctx, results, query, limit, filters)
-}
-
-// addPartial fills results up to limit: first with chunks that lack nothing but
-// filler words, then with chunks containing any of the other words.
-func (s *Searcher) addPartial(ctx context.Context, results []Result, query string, limit int, filters Filters) ([]Result, error) {
-	words := partialWords(query)
-	if len(words) == 0 {
-		return results, nil
-	}
 	type chunk struct{ document, index int64 }
 	seen := make(map[chunk]bool, limit)
-	for _, r := range results {
-		seen[chunk{r.DocumentID, r.ChunkIndex}] = true
-	}
-	for _, operator := range []string{" AND ", " OR "} {
-		found, err := s.run(ctx, joinWords(words, operator), strings.Join(words, " "), limit, filters)
+	results := []Result{}
+	err := EachPass(query, func(p Pass) (bool, error) {
+		found, err := s.run(ctx, p, limit, filters)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		for _, r := range found {
 			key := chunk{r.DocumentID, r.ChunkIndex}
-			if len(results) == limit {
-				return results, nil
-			}
-			if !seen[key] {
+			if len(results) < limit && !seen[key] {
 				seen[key] = true
-				r.Partial = true
 				results = append(results, r)
 			}
 		}
-		if len(words) == 1 || len(results) == limit {
-			break
-		}
-	}
-	return results, nil
+		return len(results) == limit, nil
+	})
+	return results, err
 }
 
-func (s *Searcher) run(ctx context.Context, matchQuery, query string, limit int, filters Filters) ([]Result, error) {
-	whereClause := "WHERE chunks_fts MATCH ?"
-	args := []any{matchQuery}
+// condition is the WHERE clause that p and filters amount to.
+func condition(p Pass, filters Filters) (string, []any) {
+	where := "WHERE chunks_fts MATCH ?"
+	args := []any{p.Match}
 	if filters.RepoName != "" {
-		whereClause += " AND r.name = ?"
+		where += " AND r.name = ?"
 		args = append(args, filters.RepoName)
 	}
 	if filters.Language != "" {
-		whereClause += " AND LOWER(d.language) = LOWER(?)"
+		where += " AND LOWER(d.language) = LOWER(?)"
 		args = append(args, filters.Language)
 	}
 	if filters.PathPrefix != "" {
-		whereClause += ` AND d.path LIKE ? ESCAPE '\'`
+		where += ` AND d.path LIKE ? ESCAPE '\'`
 		args = append(args, likeEscape(filters.PathPrefix)+"%")
 	}
+	return where, args
+}
 
-	orderClause := "rank"
-	if s.cfg.PathBoosting {
-		orderClause = `rank + CASE WHEN d.path LIKE ? ESCAPE '\' THEN -10.0 ELSE 0.0 END`
-		args = append(args, "%"+likeEscape(query)+"%")
+// order is the SQL expression results are sorted by, best first.
+func (s *Searcher) order(p Pass) (string, []any) {
+	if !s.cfg.PathBoosting {
+		return "rank", nil
 	}
-	args = append(args, limit)
+	return `rank + CASE WHEN d.path LIKE ? ESCAPE '\' THEN -10.0 ELSE 0.0 END`, []any{"%" + likeEscape(p.Words) + "%"}
+}
 
-	s.logger.Debug("search", "match_query", matchQuery, "limit", limit, "filters", filters)
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT d.id, c.chunk_index, c.start_line, c.content, d.path, COALESCE(d.language, ''), r.id, r.name, rank
+const (
+	joinChunks = `
 		FROM chunks_fts f
 		JOIN chunks c ON c.id = f.rowid
 		JOIN documents d ON d.id = c.doc_id
 		JOIN repositories r ON r.id = d.repo_id
-		`+whereClause+" ORDER BY "+orderClause+" LIMIT ?", args...)
+		`
+	resultColumns = `d.id, c.chunk_index, c.start_line, c.content, d.path, COALESCE(d.language, ''), r.id, r.name`
+)
+
+func (s *Searcher) run(ctx context.Context, p Pass, limit int, filters Filters) ([]Result, error) {
+	where, args := condition(p, filters)
+	order, orderArgs := s.order(p)
+	results, _, err := s.read(ctx, p, `SELECT `+resultColumns+`, rank, 0`+joinChunks+where+
+		" ORDER BY "+order+" LIMIT ?", append(append(args, orderArgs...), limit)...)
+	return results, err
+}
+
+// read returns the results of an SQL query for resultColumns, the rank and the
+// number of results without a limit.
+func (s *Searcher) read(ctx context.Context, p Pass, query string, args ...any) (results []Result, total int, err error) {
+	s.logger.Debug("search", "match_query", p.Match, "args", args)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("search query: %w", err)
+		return nil, 0, fmt.Errorf("search query: %w", err)
 	}
 	defer rows.Close()
 
-	terms := excerptTerms(query)
-	results := []Result{}
+	terms := usefulTerms(p.Words)
 	for rows.Next() {
-		var r Result
-		if err := rows.Scan(&r.DocumentID, &r.ChunkIndex, &r.Line, &r.Content, &r.Path, &r.Language, &r.RepoID, &r.RepoName, &r.Score); err != nil {
-			return nil, fmt.Errorf("scan: %w", err)
+		r := Result{Partial: p.Partial}
+		if err := rows.Scan(&r.DocumentID, &r.ChunkIndex, &r.Line, &r.Content, &r.Path, &r.Language, &r.RepoID, &r.RepoName, &r.Score, &total); err != nil {
+			return nil, 0, fmt.Errorf("scan: %w", err)
 		}
 		var skipped int
 		r.Content, skipped = excerpt(r.Content, terms, maxExcerptRunes)
@@ -167,14 +156,92 @@ func (s *Searcher) run(ctx context.Context, matchQuery, query string, limit int,
 		results = append(results, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("search query: %w", err)
+		return nil, 0, fmt.Errorf("search query: %w", err)
 	}
-	return results, nil
+	return results, total, nil
+}
+
+// FileResult is the best match in a file.
+type FileResult struct {
+	Result
+	MoreLines []int // where the file matches as well, one line for each chunk
+}
+
+// SearchFiles is like SearchWithFilters, but returns each file once. The total
+// counts the files found by the last pass that was needed, which include those
+// of the passes before it.
+func (s *Searcher) SearchFiles(ctx context.Context, query string, maxFiles int, filters Filters) (files []FileResult, total int, err error) {
+	seen := map[int64]bool{}
+	err = EachPass(query, func(p Pass) (bool, error) {
+		where, args := condition(p, filters)
+		order, orderArgs := s.order(p)
+		// The other columns come from the row with the minimum. The window counts
+		// all files, before the limit applies.
+		found, n, err := s.read(ctx, p, `
+			WITH best AS (
+				SELECT c.id AS chunk_id, MIN(`+order+`) AS score`+joinChunks+where+`
+				GROUP BY d.id
+			)
+			SELECT `+resultColumns+`, best.score, COUNT(*) OVER ()
+			FROM best
+			JOIN chunks c ON c.id = best.chunk_id
+			JOIN documents d ON d.id = c.doc_id
+			JOIN repositories r ON r.id = d.repo_id
+			ORDER BY best.score, d.id LIMIT ?`, append(append(orderArgs, args...), maxFiles)...)
+		if err != nil {
+			return false, err
+		}
+		total = n
+		added := map[int64]int{} // document to index in files
+		for _, r := range found {
+			if len(files) < maxFiles && !seen[r.DocumentID] {
+				seen[r.DocumentID] = true
+				added[r.DocumentID] = len(files)
+				files = append(files, FileResult{Result: r})
+			}
+		}
+		return len(files) == maxFiles, s.addMoreLines(ctx, p, files, added)
+	})
+	return files, total, err
+}
+
+func (s *Searcher) addMoreLines(ctx context.Context, p Pass, files []FileResult, added map[int64]int) error {
+	if len(added) == 0 {
+		return nil
+	}
+	ids, err := json.Marshal(slices.Collect(maps.Keys(added)))
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.doc_id, c.chunk_index, c.start_line, c.content
+		FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
+		WHERE chunks_fts MATCH ? AND c.doc_id IN (SELECT value FROM json_each(?))
+		ORDER BY c.doc_id, c.start_line`, p.Match, string(ids))
+	if err != nil {
+		return fmt.Errorf("search query: %w", err)
+	}
+	defer rows.Close()
+	terms := usefulTerms(p.Words)
+	for rows.Next() {
+		var doc, chunk int64
+		var line int
+		var content string
+		if err := rows.Scan(&doc, &chunk, &line, &content); err != nil {
+			return fmt.Errorf("scan: %w", err)
+		}
+		if file := &files[added[doc]]; chunk != file.ChunkIndex {
+			file.MoreLines = append(file.MoreLines, line+max(bestLine(strings.Split(content, "\n"), terms), 0))
+		}
+	}
+	return rows.Err()
 }
 
 const (
 	maxExcerptRunes     = 500
 	excerptContextLines = 2
+	// excerptLines is about how many lines of code an excerpt has room for.
+	excerptLines = 12
 )
 
 func excerptTerms(query string) []string {
@@ -183,21 +250,54 @@ func excerptTerms(query string) []string {
 	})
 }
 
-// excerpt cuts content to maxLen runes, starting just above the first line that
-// contains a search term. It also returns how many lines were cut off the top.
+// usefulTerms leaves out filler words, unless there are no others.
+func usefulTerms(query string) []string {
+	terms := excerptTerms(query)
+	useful := slices.DeleteFunc(slices.Clone(terms), func(term string) bool { return fillerWords[term] })
+	if len(useful) == 0 {
+		return terms
+	}
+	return useful
+}
+
+// excerpt cuts content to maxLen runes, starting just above the lines that
+// contain most of the search terms. It also returns how many lines were cut off
+// the top.
 func excerpt(content string, terms []string, maxLen int) (text string, skipped int) {
 	if utf8.RuneCountInString(content) <= maxLen {
 		return content, 0
 	}
 	lines := strings.Split(content, "\n")
-	for i, line := range lines {
-		lower := strings.ToLower(line)
-		if slices.ContainsFunc(terms, func(term string) bool { return strings.Contains(lower, term) }) {
-			skipped = max(i-excerptContextLines, 0)
-			break
+	skipped = max(bestLine(lines, terms)-excerptContextLines, 0)
+	return truncateContent(strings.Join(lines[skipped:], "\n"), maxLen), skipped
+}
+
+// bestLine returns the index of the first line with a search term from which on
+// an excerpt contains the most different terms, or -1 if no line has one.
+func bestLine(lines, terms []string) int {
+	best, most := -1, 0
+	last := map[string]int{} // the closest line at or below i with this term
+	for i := len(lines) - 1; i >= 0; i-- {
+		lower, here := strings.ToLower(lines[i]), false
+		for _, term := range terms {
+			if strings.Contains(lower, term) {
+				last[term], here = i, true
+			}
+		}
+		if !here {
+			continue
+		}
+		count := 0
+		for _, line := range last {
+			if line < i+excerptLines {
+				count++
+			}
+		}
+		if count >= most {
+			best, most = i, count
 		}
 	}
-	return truncateContent(strings.Join(lines[skipped:], "\n"), maxLen), skipped
+	return best
 }
 
 func truncateContent(content string, maxLen int) string {

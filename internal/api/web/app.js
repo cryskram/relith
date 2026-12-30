@@ -671,7 +671,7 @@ async function searchPanel(query, mine) {
   }
   if (!hits.length) {
     return [h('h1', {}, 'No matches'),
-      h('p', {}, 'Every word has to occur in the same piece of code. Try fewer words, or the start of a name.')]
+      h('p', {}, 'No indexed code contains the main words of the search. Try others, or the start of a name.')]
   }
   const words = queryWords(query)
   const matched = hits.length === 1 ? '1 match' : `${hits.length === MAX_HITS ? 'First ' : ''}${hits.length} matches`
