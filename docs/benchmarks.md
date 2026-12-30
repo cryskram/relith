@@ -75,9 +75,11 @@ Relith links files without a compiler. The scripts in [`bench/links`](../bench/l
 | sqlc 1.31.1 | Go | 17 % (72 %) | 87 % (87 %) |
 | Spring 5024bb7, six modules | Java | 15 % (86 %) | 85 % (68 %) |
 
-In brackets: before v0.8 required that a file can reach what it calls. A link is wrong if the file calls nothing in its target. The rules were developed on these projects, so expect somewhat more errors elsewhere. The other languages still match by name alone, and have not been measured.
+In brackets: before v0.8 required that a file can reach what it calls. A link is wrong if the file calls nothing in its target. Calls that javac cannot resolve because a dependency is missing are not in the Java reference, so some of its links may be right after all. The rules were developed on these projects, so expect somewhat more errors elsewhere. The other languages still match by name alone, and have not been measured.
 
 What is missed: calls through a type that the file does not name, such as chained or inherited ones, and calls to names defined in more than 20 files.
+
+Index the directory that is passed as PROJECT, so that both sides use the same paths.
 
 ```bash
 node bench/links/truth.js /path/to/typescript.js PROJECT > truth.tsv        # TypeScript

@@ -50,11 +50,11 @@ The schema is defined in [`sql/migrations`](sql/migrations) and the queries in [
 5. **Clean up.** Documents without a file on disk are deleted. If the walk finds nothing at all, indexing fails instead: the directory is probably not mounted.
 6. **Build the graph**, unless nothing changed.
 
-`IndexFiles` does the same for a batch of filesystem events, and always checks the hash. When files appear or disappear, imports are resolved again for the whole repository, since any of them may now lead somewhere else.
+`IndexFiles` does the same for a batch of filesystem events, and always checks the hash. When files appear or disappear, imports are resolved again for the whole repository, since any of them may now lead somewhere else. When a file changes that steers the imports of others, such as `go.mod`, `package.json`, `tsconfig.json` or an `index.ts`, the whole graph is built again, which takes several seconds in a project with thousands of files.
 
 ### Before an answer
 
-An index that is only updated by the daemon or by hand shows an agent the code from before its own edits. So `relithmcp` and `relith search` first compare the size and modification time of every file in question with the index and index those that differ. That takes about 0.2 s for 48 repositories with 18,500 files. After ten seconds the answer is given anyway, with a warning that it may be out of date.
+An index that is only updated by the daemon or by hand shows an agent the code from before its own edits. So `relithmcp` and `relith search` first compare the size and modification time of every file in question with the index and index those that differ. Tools that show code of other repositories check all of them, also when asked about one. That takes about 0.2 s for 48 repositories with 18,500 files. After ten seconds the answer is given anyway, with a warning that it may be out of date.
 
 ### Chunks and symbols
 

@@ -21,7 +21,11 @@ var readsIndex = map[string]bool{
 	"get_file_outline": true, "get_overview": true, "save_context": true,
 }
 
-// refresh updates the index of the repositories a tool is asked about and
+// showsLinks lists the tools that answer with lines of other repositories, even
+// when asked about one.
+var showsLinks = map[string]bool{"find_symbol": true, "get_file_outline": true, "get_overview": true}
+
+// refresh updates the index of the repositories an answer draws on and
 // returns a warning for the answer if some of it may be out of date.
 func (s *Server) refresh(ctx context.Context, tool string, params map[string]any) string {
 	if !readsIndex[tool] {
@@ -31,7 +35,7 @@ func (s *Server) refresh(ctx context.Context, tool string, params map[string]any
 	if err != nil {
 		return "" // the tool will run into the same error
 	}
-	if name := strParam(params, "repo_name"); name != "" {
+	if name := strParam(params, "repo_name"); name != "" && !showsLinks[tool] {
 		repo, err := s.findRepo(ctx, name)
 		if err != nil {
 			return ""

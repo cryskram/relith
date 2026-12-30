@@ -228,7 +228,7 @@ func (idx *Indexer) indexRepo(ctx context.Context, repoPath string, repo db.Repo
 func (idx *Indexer) IndexFiles(ctx context.Context, repoID int64, repoPath string, relPaths []string) error {
 	var errs []error
 	var written []int64
-	moved := false // files appeared or disappeared
+	moved, steered := false, false // files appeared or disappeared; one of them steersImports
 	for _, relPath := range relPaths {
 		docID, change, err := idx.syncFile(ctx, repoID, relPath, filepath.Join(repoPath, relPath))
 		if err != nil {
@@ -236,14 +236,20 @@ func (idx *Indexer) IndexFiles(ctx context.Context, repoID int64, repoPath strin
 			continue
 		}
 		moved = moved || change == fileCreated || change == fileRemoved
+		steered = steered || (change != fileUnchanged && steersImports(relPath))
 		if change == fileCreated || change == fileUpdated {
 			written = append(written, docID)
 		}
 	}
-	if moved || len(written) > 0 {
-		if err := idx.updateGraph(ctx, repoID, repoPath, written, moved); err != nil {
-			errs = append(errs, fmt.Errorf("update graph: %w", err))
-		}
+	var err error
+	switch {
+	case steered:
+		err = idx.BuildGraphForRepo(ctx, repoID, repoPath)
+	case moved || len(written) > 0:
+		err = idx.updateGraph(ctx, repoID, repoPath, written, moved)
+	}
+	if err != nil {
+		errs = append(errs, fmt.Errorf("update graph: %w", err))
 	}
 	return errors.Join(errs...)
 }

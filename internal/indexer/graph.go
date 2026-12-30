@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/cryskram/relith/internal/db"
 )
@@ -40,8 +42,26 @@ func (idx *Indexer) BuildGraphForRepo(ctx context.Context, repoID int64, repoPat
 // whole graph is cheaper than updating it file by file.
 const maxGraphUpdates = 50
 
-// updateGraph refreshes the edges of changed files. If files appeared or
-// disappeared, imports in any other file may now resolve differently.
+// steersImports reports whether the content of a file decides what other files
+// import: the names of modules and packages, aliases, and index files that
+// export what they import.
+func steersImports(path string) bool {
+	name := filepath.Base(path)
+	switch {
+	case name == "go.mod", name == "package.json", name == "jsconfig.json":
+		return true
+	case strings.HasPrefix(name, "tsconfig"):
+		return filepath.Ext(name) == ".json"
+	}
+	return strings.HasPrefix(name, "index.")
+}
+
+// updateGraph refreshes the edges of changed files, none of which steersImports.
+// If files appeared or disappeared, imports in any other file may now resolve
+// differently.
+//
+// shortcut: a script whose first import resolves only now keeps its links by
+// name until it changes, rebuild here too if that shows up in answers.
 func (idx *Indexer) updateGraph(ctx context.Context, repoID int64, repoPath string, changed []int64, moved bool) error {
 	if len(changed) > maxGraphUpdates {
 		return idx.BuildGraphForRepo(ctx, repoID, repoPath)
