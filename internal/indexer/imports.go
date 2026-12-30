@@ -19,7 +19,7 @@ const maxImportHeader = 64 * 1024
 
 var (
 	goModuleRe    = regexp.MustCompile(`(?m)^module\s+"?([^\s"]+)`)
-	jsImportRe    = regexp.MustCompile(`\b(?:from|import|require)\s*\(?\s*['"](\.{1,2}(?:/[^'"]*)?)['"]`)
+	jsImportRe    = regexp.MustCompile(`\b(?:from|import|require)\s*\(?\s*['"]([^'"\n]+)['"]`)
 	pyImportRe    = regexp.MustCompile(`(?m)^\s*import\s+([^#\n]+)`)
 	pyFromRe      = regexp.MustCompile(`(?m)^\s*from\s+(\S+)\s+import`)
 	rustUseRe     = regexp.MustCompile(`(?m)^\s*(?:pub\s+)?use\s+((?:crate|super)::[\w:]+)`)
@@ -41,6 +41,7 @@ type importResolver struct {
 	docs      map[string]db.Document
 	goModules map[string]string // module path to its directory
 	goPackage map[string]string // directory to the file standing in for the package
+	js        *jsModules        // nil until a file needs it
 }
 
 func newImportResolver(root string, docs map[string]db.Document) *importResolver {
@@ -122,7 +123,10 @@ func (r *importResolver) importTargets(doc db.Document) ([]string, error) {
 	dir := filepath.Dir(doc.Path)
 	switch lang {
 	case "JavaScript", "TypeScript":
-		each(jsImportRe, func(name string) string { return r.jsModule(filepath.Join(dir, name)) })
+		if r.js == nil {
+			r.js = newJSModules(r)
+		}
+		each(jsImportRe, func(name string) string { return r.js.resolve(dir, name) })
 	case "Python":
 		each(pyFromRe, func(name string) string { return r.pyModule(dir, name) })
 		for _, m := range pyImportRe.FindAllStringSubmatch(content, -1) {

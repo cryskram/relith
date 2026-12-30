@@ -147,7 +147,7 @@ func httpConnections(relPath, lang, content string) []Connection {
 			add(i, true, strings.TrimPrefix(m[1], "any"), m[2], "")
 			continue
 		}
-		if m := callRoute.FindStringSubmatch(line); m != nil && !client.MatchString(m[1]) && routes(lang) {
+		if m := callRoute.FindStringSubmatch(line); len(m) > 0 && routes(lang) && !client.MatchString(m[1]) {
 			method := m[2]
 			if m[3] != "" {
 				method = m[3]

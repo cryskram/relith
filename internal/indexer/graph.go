@@ -128,6 +128,17 @@ const genericNames = `
   'make', 'map', 'new', 'panic', 'print', 'printf', 'range', 'recover',
   'require', 'return', 'select', 'sprintf', 'test', 'type', 'var'`
 
+// possibleInJS drops links that JavaScript and TypeScript rule out: a module can
+// only call what it imports, directly or through an index file that exports it
+// again. Files without imports may be plain scripts, which share all names.
+const possibleInJS = `(
+  (SELECT language FROM documents WHERE id = source) NOT IN ('JavaScript', 'TypeScript')
+  OR NOT EXISTS (SELECT 1 FROM graph_edges WHERE source_doc_id = source AND kind = 'imports')
+  OR EXISTS (SELECT 1 FROM graph_edges WHERE source_doc_id = source AND target_doc_id = target AND kind = 'imports')
+  OR EXISTS (SELECT 1 FROM graph_edges a JOIN graph_edges b ON b.source_doc_id = a.target_doc_id AND b.kind = 'imports'
+    JOIN documents d ON d.id = a.target_doc_id
+    WHERE a.source_doc_id = source AND a.kind = 'imports' AND b.target_doc_id = target AND d.path LIKE '%index.%'))`
+
 // referenceEdges builds the statement that links files calling a name to the
 // files defining it. defs yields the symbols s in documents d to consider, calls
 // joins refs r with defs. CROSS JOIN pins the join order: left to itself, SQLite
@@ -152,6 +163,7 @@ links AS (
 INSERT OR IGNORE INTO graph_edges (repo_id, source_doc_id, target_doc_id, kind, weight)
 SELECT ?1, source, target, 'references', weight FROM (
   SELECT *, ROW_NUMBER() OVER (PARTITION BY source ORDER BY weight DESC, target) AS position FROM links
+  WHERE ` + possibleInJS + `
 )
 WHERE position <= 25`
 }

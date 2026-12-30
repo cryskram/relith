@@ -92,7 +92,7 @@ func CrossLinks(ctx context.Context, database *sql.DB) ([]CrossLink, error) {
 		}
 		// Tests and configuration name the endpoints of their own repository, which
 		// may look like one of another.
-		if len(found) > 0 && !(from.Kind == "http" && providesPath(provided[key], from, best)) {
+		if len(found) > 0 && (from.Kind != "http" || !providesPath(provided[key], from, best)) {
 			links = append(links, found...)
 		}
 	}
