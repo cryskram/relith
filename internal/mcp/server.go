@@ -68,11 +68,7 @@ func (s *Server) registerTools() {
 	s.tools["save_context"] = s.handleSaveContext
 	s.tools["archive_context"] = s.handleArchiveContext
 	s.tools["find_symbol"] = s.handleFindSymbol
-	s.tools["find_references"] = s.handleFindReferences
 	s.tools["get_file_outline"] = s.handleGetFileOutline
-	s.tools["get_symbol_definition"] = s.handleGetSymbolDefinition
-	s.tools["find_callees"] = s.handleFindCallees
-	s.tools["find_callers"] = s.handleFindCallers
 	s.tools["get_related_files"] = s.handleGetRelatedFiles
 	s.tools["list_hub_files"] = s.handleListHubFiles
 	s.tools["query_graph"] = s.handleQueryGraph

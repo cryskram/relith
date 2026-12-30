@@ -24,6 +24,21 @@ func toolDefinitions() []Tool {
 			Annotations: readOnly,
 		},
 		{
+			Name:        "find_symbol",
+			Description: "Look up a function, method, class, type or constant by name, in all repositories at once: its source, every call with the function it is in, and other mentions, such as a function passed as a value. Use it to see who uses something before you change it. Also lists calls to names from libraries. If no symbol has this name, lists those that start with it. Matches names, not types: calls of another symbol with the same name are listed too.",
+			InputSchema: json.RawMessage(`{
+				"type": "object",
+				"properties": {
+					"name": {"type": "string", "description": "Symbol name, or the start of one"},
+					"repo_name": {"type": "string", "description": "Limit to one repository"},
+					"kind": {"type": "string", "description": "Limit definitions to a kind: function, method, class, struct, interface, trait, enum, type, constant or variable"},
+					"max_results": {"type": "integer", "description": "Calls to list", "default": 20}
+				},
+				"required": ["name"]
+			}`),
+			Annotations: readOnly,
+		},
+		{
 			Name:        "get_file_content",
 			Description: "Read a file from an indexed repository. Pass start_line and end_line to read only the part you need, for example around a line reported by search_code or find_symbol. Returns at most 2000 lines per call.",
 			InputSchema: json.RawMessage(`{
@@ -91,33 +106,6 @@ func toolDefinitions() []Tool {
 			},
 		},
 		{
-			Name:        "find_symbol",
-			Description: "Search for symbols (functions, classes, structs, methods, interfaces) across indexed repositories by name prefix.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"name": {"type": "string", "description": "Symbol name or prefix (case-insensitive); exact matches come first"},
-					"kind": {"type": "string", "description": "Optional: filter by symbol kind (function, class, struct, method, interface, trait, enum, type, impl)"},
-					"repo_name": {"type": "string", "description": "Optional: filter by repository name"},
-					"max_results": {"type": "integer", "description": "Maximum symbols to return (default 50)", "default": 50}
-				},
-				"required": ["name"]
-			}`),
-		},
-		{
-			Name:        "find_references",
-			Description: "Find all references to a function or symbol name across all indexed repositories. Shows call sites with file, line, and the calling code. Matches by name, not by type.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"name": {"type": "string", "description": "Symbol name or prefix (case-insensitive); exact matches come first"},
-					"repo_name": {"type": "string", "description": "Optional: filter by repository name"},
-					"max_results": {"type": "integer", "description": "Maximum references to return (default 50)", "default": 50}
-				},
-				"required": ["name"]
-			}`),
-		},
-		{
 			Name:        "get_file_outline",
 			Description: "Get a compact outline of a file: metadata, symbols, chunks, and nearby references.",
 			InputSchema: json.RawMessage(`{
@@ -127,46 +115,6 @@ func toolDefinitions() []Tool {
 					"path": {"type": "string", "description": "File path relative to repository root"}
 				},
 				"required": ["repo_name", "path"]
-			}`),
-		},
-		{
-			Name:        "get_symbol_definition",
-			Description: "Find the exact definition of a symbol and return its repo, file, kind, and snippet.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"name": {"type": "string", "description": "Exact symbol name"},
-					"repo_name": {"type": "string", "description": "Optional repository filter"},
-					"kind": {"type": "string", "description": "Optional symbol kind filter"},
-					"max_results": {"type": "integer", "description": "Maximum definitions to return (default 10)", "default": 10}
-				},
-				"required": ["name"]
-			}`),
-		},
-		{
-			Name:        "find_callees",
-			Description: "Find likely callees used inside the definition file for a symbol, useful for following execution flow.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"name": {"type": "string", "description": "Exact symbol name"},
-					"repo_name": {"type": "string", "description": "Optional repository filter"},
-					"max_results": {"type": "integer", "description": "Maximum callees to return (default 15)", "default": 15}
-				},
-				"required": ["name"]
-			}`),
-		},
-		{
-			Name:        "find_callers",
-			Description: "Find exact call sites for a symbol name across repositories or within one repository. Matches by name, not by type.",
-			InputSchema: json.RawMessage(`{
-				"type": "object",
-				"properties": {
-					"name": {"type": "string", "description": "Exact symbol name"},
-					"repo_name": {"type": "string", "description": "Optional repository filter"},
-					"max_results": {"type": "integer", "description": "Maximum callers to return (default 20)", "default": 20}
-				},
-				"required": ["name"]
 			}`),
 		},
 		{
