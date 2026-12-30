@@ -69,6 +69,10 @@ Edges connect files:
 
 Plain words are matched as prefixes and all must occur. Uppercase `AND`, `OR`, `NOT` and `NEAR`, quoted phrases and `word*` use FTS5 syntax, and `fts:` passes a query through unchanged. Results are ranked by BM25, with a boost for files whose path contains the query. Excerpts start just above the first matching line and carry their line number.
 
+## Notes
+
+Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale.
+
 ## Sharing the database
 
 Several processes read and write `relith.db` at once. WAL mode lets readers continue during a write. Transactions take the write lock when they begin and wait up to 30 seconds for it.

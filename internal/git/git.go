@@ -34,6 +34,12 @@ func run(ctx context.Context, workdir string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// Head returns the hash of the current commit.
+func Head(ctx context.Context, workdir string) (string, error) {
+	out, err := run(ctx, workdir, "rev-parse", "--verify", "HEAD")
+	return strings.TrimSpace(out), err
+}
+
 func RecentCommits(ctx context.Context, workdir string, limit int) (string, error) {
 	return run(ctx, workdir, "log", "-n", strconv.Itoa(limit), logFormat)
 }

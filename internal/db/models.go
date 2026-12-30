@@ -29,17 +29,19 @@ type ContextEntriesFt struct {
 }
 
 type ContextEntry struct {
-	ID        int64     `json:"id"`
-	RepoID    int64     `json:"repo_id"`
-	Kind      string    `json:"kind"`
-	Title     string    `json:"title"`
-	Content   string    `json:"content"`
-	Path      string    `json:"path"`
-	Source    string    `json:"source"`
-	Author    string    `json:"author"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         int64     `json:"id"`
+	RepoID     int64     `json:"repo_id"`
+	Kind       string    `json:"kind"`
+	Title      string    `json:"title"`
+	Content    string    `json:"content"`
+	Path       string    `json:"path"`
+	Source     string    `json:"source"`
+	Author     string    `json:"author"`
+	Status     string    `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	FileHash   string    `json:"file_hash"`
+	CommitHash string    `json:"commit_hash"`
 }
 
 type Document struct {

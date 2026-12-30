@@ -4,14 +4,20 @@ package contextstore
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/cryskram/relith/internal/git"
 	"github.com/cryskram/relith/internal/search"
 )
 
@@ -49,18 +55,19 @@ type Entry struct {
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	Commit    string    `json:"commit,omitempty"` // checked out when the note was saved
+	Stale     string    `json:"stale,omitempty"`  // why the note may no longer hold
 	Relevance float64   `json:"relevance,omitempty"`
 }
 
 type SaveRequest struct {
-	RepoID   int64
-	RepoName string
-	Kind     string
-	Title    string
-	Content  string
-	Path     string
-	Source   string
-	Author   string
+	RepoID  int64
+	Kind    string
+	Title   string
+	Content string
+	Path    string
+	Source  string
+	Author  string
 }
 
 type Store struct {
@@ -76,22 +83,122 @@ func (s *Store) Save(ctx context.Context, req SaveRequest) (Entry, error) {
 		return Entry{}, err
 	}
 
-	const query = `
-		INSERT INTO context_entries (repo_id, kind, title, content, path, source, author)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		RETURNING id, kind, title, content, path, source, author, status,
-			created_at, updated_at`
-	var entry Entry
-	entry.RepoName = req.RepoName
-	if err := s.db.QueryRowContext(ctx, query,
-		req.RepoID, req.Kind, req.Title, req.Content, req.Path, req.Source, req.Author,
-	).Scan(
-		&entry.ID, &entry.Kind, &entry.Title, &entry.Content, &entry.Path,
-		&entry.Source, &entry.Author, &entry.Status, &entry.CreatedAt, &entry.UpdatedAt,
-	); err != nil {
+	fileHash, commit, err := s.anchor(ctx, req.RepoID, req.Path)
+	if err != nil {
+		return Entry{}, err
+	}
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `
+		INSERT INTO context_entries (repo_id, kind, title, content, path, source, author, file_hash, commit_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`,
+		req.RepoID, req.Kind, req.Title, req.Content, req.Path, req.Source, req.Author, fileHash, commit,
+	).Scan(&id); err != nil {
 		return Entry{}, fmt.Errorf("save context entry: %w", err)
 	}
-	return entry, nil
+	return s.get(ctx, req.RepoID, id)
+}
+
+// anchor describes the indexed file at relPath as it is now: its hash, and the
+// current commit if there is one. Both are empty for anything else. The hash
+// comes from the file itself, because the index may lag behind it.
+func (s *Store) anchor(ctx context.Context, repoID int64, relPath string) (fileHash, commit string, err error) {
+	var repoPath string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT r.path FROM documents d JOIN repositories r ON r.id = d.repo_id
+		WHERE d.repo_id = ? AND d.path = ?`, repoID, filepath.FromSlash(relPath)).Scan(&repoPath)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("find file of context entry: %w", err)
+	}
+	fileHash, err = hashFile(filepath.Join(repoPath, filepath.FromSlash(relPath)))
+	if err != nil {
+		return "", "", nil // a note is worth keeping without its anchor
+	}
+	if git.IsRepo(repoPath) {
+		commit, _ = git.Head(ctx, repoPath) // fails before the first commit
+	}
+	return fileHash, commit, nil
+}
+
+func hashFile(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// staleness explains why a note may no longer hold, or returns "".
+func staleness(repoPath, relPath, fileHash, commit string) string {
+	if fileHash == "" {
+		return ""
+	}
+	current, err := hashFile(filepath.Join(repoPath, filepath.FromSlash(relPath)))
+	var reason string
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		reason = "file is gone since this note was saved"
+	case err == nil && current != fileHash:
+		reason = "file changed since this note was saved"
+	default:
+		return ""
+	}
+	if commit != "" {
+		reason += " at commit " + commit[:min(len(commit), 7)]
+	}
+	return reason
+}
+
+// entryColumns are what query expects first, followed by the relevance.
+const entryColumns = `e.id, r.name, e.kind, e.title, e.content, e.path, e.source,
+	e.author, e.status, e.created_at, e.updated_at, e.commit_hash, e.file_hash, r.path`
+
+func (s *Store) query(ctx context.Context, query string, args ...any) ([]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	entries := make([]Entry, 0)
+	for rows.Next() {
+		var entry Entry
+		var fileHash, repoPath string
+		if err := rows.Scan(
+			&entry.ID, &entry.RepoName, &entry.Kind, &entry.Title, &entry.Content,
+			&entry.Path, &entry.Source, &entry.Author, &entry.Status,
+			&entry.CreatedAt, &entry.UpdatedAt, &entry.Commit, &fileHash, &repoPath, &entry.Relevance,
+		); err != nil {
+			return nil, err
+		}
+		entry.Stale = staleness(repoPath, entry.Path, fileHash, entry.Commit)
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}
+
+// get returns an active entry.
+func (s *Store) get(ctx context.Context, repoID, id int64) (Entry, error) {
+	entries, err := s.query(ctx, `
+		SELECT `+entryColumns+`, 0
+		FROM context_entries e
+		JOIN repositories r ON r.id = e.repo_id
+		WHERE e.repo_id = ? AND e.id = ? AND e.status = 'active'`, repoID, id)
+	if err != nil {
+		return Entry{}, fmt.Errorf("read context entry: %w", err)
+	}
+	if len(entries) == 0 {
+		return Entry{}, ErrNotFound
+	}
+	return entries[0], nil
 }
 
 func (s *Store) Search(ctx context.Context, repoID int64, query string, limit int) ([]Entry, error) {
@@ -106,10 +213,8 @@ func (s *Store) Search(ctx context.Context, repoID int64, query string, limit in
 		limit = MaxSearchLimit
 	}
 
-	const sqlQuery = `
-		SELECT e.id, r.name, e.kind, e.title, e.content, e.path, e.source,
-			e.author, e.status, e.created_at, e.updated_at,
-			-bm25(context_entries_fts) AS relevance
+	entries, err := s.query(ctx, `
+		SELECT `+entryColumns+`, -bm25(context_entries_fts)
 		FROM context_entries_fts
 		JOIN context_entries e ON e.id = context_entries_fts.rowid
 		JOIN repositories r ON r.id = e.repo_id
@@ -117,27 +222,9 @@ func (s *Store) Search(ctx context.Context, repoID int64, query string, limit in
 			AND e.repo_id = ?
 			AND e.status = 'active'
 		ORDER BY bm25(context_entries_fts), e.updated_at DESC
-		LIMIT ?`
-	rows, err := s.db.QueryContext(ctx, sqlQuery, matchQuery, repoID, limit)
+		LIMIT ?`, matchQuery, repoID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search context entries: %w", err)
-	}
-	defer rows.Close()
-
-	entries := make([]Entry, 0)
-	for rows.Next() {
-		var entry Entry
-		if err := rows.Scan(
-			&entry.ID, &entry.RepoName, &entry.Kind, &entry.Title, &entry.Content,
-			&entry.Path, &entry.Source, &entry.Author, &entry.Status,
-			&entry.CreatedAt, &entry.UpdatedAt, &entry.Relevance,
-		); err != nil {
-			return nil, fmt.Errorf("scan context entry: %w", err)
-		}
-		entries = append(entries, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate context entries: %w", err)
 	}
 	return entries, nil
 }

@@ -451,14 +451,13 @@ func (s *Server) handleSaveContext(ctx context.Context, params map[string]any) C
 		return s.errorContent(err.Error())
 	}
 	entry, err := s.contextStore.Save(ctx, contextstore.SaveRequest{
-		RepoID:   repo.ID,
-		RepoName: repo.Name,
-		Kind:     kind,
-		Title:    title,
-		Content:  content,
-		Path:     strParam(params, "path"),
-		Source:   strParam(params, "source"),
-		Author:   s.clientName,
+		RepoID:  repo.ID,
+		Kind:    kind,
+		Title:   title,
+		Content: content,
+		Path:    strParam(params, "path"),
+		Source:  strParam(params, "source"),
+		Author:  s.clientName,
 	})
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("save context: %v", err))
