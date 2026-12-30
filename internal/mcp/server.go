@@ -12,11 +12,13 @@ import (
 	"os"
 	"runtime/debug"
 	"strings"
+	"sync"
 
 	"github.com/cryskram/relith/internal/cli"
 	"github.com/cryskram/relith/internal/config"
 	"github.com/cryskram/relith/internal/contextstore"
 	"github.com/cryskram/relith/internal/db"
+	"github.com/cryskram/relith/internal/indexer"
 	"github.com/cryskram/relith/internal/search"
 )
 
@@ -30,6 +32,8 @@ type Server struct {
 	queries      *db.Queries
 	searcher     *search.Searcher
 	contextStore *contextstore.Store
+	refresher    *indexer.Refresher
+	refreshes    sync.WaitGroup
 	clientName   string
 	reader       io.Reader
 	writer       io.Writer
@@ -50,6 +54,7 @@ func NewServer(database *sql.DB, log *slog.Logger, cfg config.Config) *Server {
 		queries:      db.New(database),
 		searcher:     search.New(database, log, cfg.Search),
 		contextStore: contextstore.New(database),
+		refresher:    indexer.NewRefresher(indexer.New(database, log, cfg.Indexer)),
 		reader:       os.Stdin,
 		writer:       os.Stdout,
 		tools:        make(map[string]ToolHandler),
@@ -78,6 +83,10 @@ func (s *Server) registerResources() {
 
 func (s *Server) Run(ctx context.Context) error {
 	s.logger.Info("MCP server starting (stdio)")
+	// A refresh may outlive the answer it was for, but not the database.
+	ctx, cancel := context.WithCancel(ctx)
+	defer s.refreshes.Wait()
+	defer cancel()
 	scanner := bufio.NewScanner(s.reader)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
 
@@ -137,7 +146,7 @@ Use it where grep falls short:
 - why lines changed: get_history
 - what earlier sessions noted: search_code
 
-To find plain text in the current repository, grep is as good. The index can lag behind your latest edits.
+To find plain text in the current repository, grep is as good.
 
 Call save_context when you learn a decision, convention or gotcha the code does not show.
 
@@ -221,7 +230,12 @@ func (s *Server) runTool(ctx context.Context, name string, handler ToolHandler, 
 			result = s.errorContent(fmt.Sprintf("internal error in %s: %v", name, r))
 		}
 	}()
-	return handler(ctx, args)
+	warning := s.refresh(ctx, name, args)
+	result = handler(ctx, args)
+	if warning != "" && len(result.Content) > 0 {
+		result.Content[0].Text = warning + result.Content[0].Text
+	}
+	return result
 }
 
 func (s *Server) handleResourcesList(ctx context.Context, req JSONRPCRequest) {

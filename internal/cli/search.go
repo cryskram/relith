@@ -1,13 +1,14 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
+	"github.com/cryskram/relith/internal/db"
+	"github.com/cryskram/relith/internal/indexer"
 	"github.com/cryskram/relith/internal/search"
 )
 
@@ -30,8 +31,17 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 
 		limit, _ := cmd.Flags().GetInt("limit")
 
+		repos, err := db.New(app.db).ListRepos(cmd.Context())
+		if err != nil {
+			return fmt.Errorf("list repositories: %w", err)
+		}
+		idx := indexer.New(app.db, app.logger, app.cfg.Indexer)
+		for _, o := range indexer.NewRefresher(idx).Refresh(cmd.Context(), repos) {
+			fmt.Fprintf(os.Stderr, "Warning: the index of %s may be out of date: %s\n", o.Repo, o.Reason)
+		}
+
 		searcher := search.New(app.db, app.logger, app.cfg.Search)
-		results, err := searcher.Search(context.Background(), args[0], limit)
+		results, err := searcher.Search(cmd.Context(), args[0], limit)
 		if err != nil {
 			return fmt.Errorf("search: %w", err)
 		}
