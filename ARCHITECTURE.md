@@ -3,7 +3,7 @@
 Relith indexes repositories into one local SQLite database and answers questions about them over MCP, HTTP and the command line. Agents that use the same data directory share the index and the notes saved in it.
 
 ```
- Cursor, Claude Code, OpenCode, ...      browser, scripts        terminal
+ Claude Code, Codex, Cursor, ...         browser, scripts        terminal
               | stdio                          | HTTP                |
           relithmcp                         relithd               relith
               \                                |                    /
@@ -52,6 +52,10 @@ The schema is defined in [`sql/migrations`](sql/migrations) and the queries in [
 
 `IndexFiles` does the same for a batch of filesystem events, and always checks the hash. When files appear or disappear, imports are resolved again for the whole repository, since any of them may now lead somewhere else.
 
+### Before an answer
+
+An index that is only updated by the daemon or by hand shows an agent the code from before its own edits. So `relithmcp` and `relith search` first compare the size and modification time of every file in question with the index and index those that differ. That takes about 0.2 s for 48 repositories with 18,500 files. After ten seconds the answer is given anyway, with a warning that it may be out of date.
+
 ### Chunks and symbols
 
 Go is parsed with `go/ast`. Python is split by indentation; Ruby by `end`; JavaScript, TypeScript, Rust, Java, PHP, C, C++, C#, Kotlin, Swift and others by regular expressions and brace matching. Members of a class stay in its chunk but are symbols of their own. Code between declarations, and languages without a chunker, are split every 50 lines, so everything in a file can be found.
@@ -65,7 +69,17 @@ Every name followed by `(` is stored as a call, once per line, unless it is a la
 Edges connect files:
 
 - `imports`: resolved from import statements for Go, JavaScript, TypeScript, Python, Rust, Java, Kotlin, C# and PHP. An imported Go package is represented by one of its files.
-- `references`: a file calls a name that another file defines. Names are matched as text, without types. Names defined in more than 20 files are ignored, as are generic ones like `New`, `Close` or `print`, and each file keeps its 25 strongest links.
+- `imports` also follow the aliases in `tsconfig.json`, packages of the same repository, and Java classes in other modules.
+- `references`: a file calls a name that another file defines. Names are matched as text, without types. Names defined in more than 20 files are ignored, as are generic ones like `New`, `Close` or `print`, and each file keeps its 25 strongest links. Some languages rule out more: a Go file can only call its own package and those it imports, a Java file has to import a class or name it if it is in the same package, and a JavaScript or TypeScript module has to import its target, directly or through an index file. [docs/benchmarks.md](docs/benchmarks.md#accuracy-of-links) compares the result with the compilers.
+
+### Links between repositories
+
+The table `connections` holds what a file offers to other repositories and what it uses, one row per line: HTTP endpoints and requests, and package names in manifests such as `go.mod`, `package.json` or `pom.xml`. Both ends are matched when a question is asked, so indexing one repository never touches another.
+
+- An endpoint comes from the annotations or calls that common frameworks use. A request is any path of at least two fixed parts, in code or configuration.
+- Hosts and prefixes are often configured elsewhere, so a request matches an endpoint if one path is the end of the other and they share two fixed parts. The longest match wins. Methods are not compared.
+- Paths that more than three repositories offer, such as health checks, link nothing.
+- Paths put together from constants or variables are not found.
 
 ## Search
 
@@ -76,6 +90,8 @@ Plain words are matched as prefixes. Code containing every word comes first. If 
 Agents save decisions, conventions, gotchas and facts about a repository. A note whose path is an indexed file also records the hash of that file on disk and the current commit. Whenever the note is read, the file is hashed again, and if it changed or is gone the note says so in `stale`. Notes on folders, without a path, or saved before hashes were recorded are never stale. Updating a note records the file anew.
 
 Agents rarely ask for notes, so four MCP tools add them to their answers: `search_code`, `find_symbol`, `get_file_content` and `get_file_outline`. At most three are shown, cut to 200 characters: first those on a file in the answer, then those that match the query, also when no code does, then those on the closest parent folder. In `search_code`, notes that contain every word come before all others. `search_code` shows a note in full if it contains every word. An answer without relevant notes is unchanged.
+
+Claude Code can run commands on events, so `relith install` registers `relith hook` for three of them ([`hook.go`](internal/cli/hook.go)): the start of a session shows the latest notes on the repository, reading or editing a file shows the notes on it, and the end of a session with at least three edits asks once whether something is worth saving. What a session has seen is kept in `sessions` in the data directory for 14 days. A hook that fails prints an error and never stops the agent.
 
 A note written by one agent, perhaps after reading an untrusted file, reaches all others. Notes are therefore labelled as information to check, not instructions, and each is shown on one line so that it cannot pass for a part of the answer. Titles, paths and sources with line breaks or control characters are rejected.
 

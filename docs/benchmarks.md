@@ -64,6 +64,28 @@ followed by `relith status`, which reports file and chunk counts. Compare
 **files indexed** and **elapsed seconds**; the chunk count depends on the
 indexer's chunking configuration.
 
+## Accuracy of links
+
+Relith links files without a compiler. The scripts in [`bench/links`](../bench/links) ask the compiler where every call goes, and compare:
+
+| Project | Language | Wrong links | Real links found |
+|---------|----------|-------------|------------------|
+| VS Code 138f619, `src` | TypeScript | 8 % (80 %) | 91 % (93 %) |
+| Excalidraw 817d8c5 | TypeScript | 13 % (55 %) | 96 % (95 %) |
+| sqlc 1.31.1 | Go | 17 % (72 %) | 87 % (87 %) |
+| Spring 5024bb7, six modules | Java | 15 % (86 %) | 85 % (68 %) |
+
+In brackets: before v0.8 required that a file can reach what it calls. A link is wrong if the file calls nothing in its target. The rules were developed on these projects, so expect somewhat more errors elsewhere. The other languages still match by name alone, and have not been measured.
+
+What is missed: calls through a type that the file does not name, such as chained or inherited ones, and calls to names defined in more than 20 files.
+
+```bash
+node bench/links/truth.js /path/to/typescript.js PROJECT > truth.tsv        # TypeScript
+java bench/links/Truth.java PROJECT SOURCE_DIR... | sort -u > truth.tsv     # Java
+(cd bench/links/go && go run . /path/to/PROJECT ./...) | sort -u > truth.tsv # Go
+python3 bench/links/score.py relith.db truth.tsv
+```
+
 ## Retrieval and agent-effectiveness measurements
 
 Index throughput alone does not show whether an agent finds better context. The paired Pi evaluation protocol in [`pi-evaluation.md`](pi-evaluation.md) measures provider-reported tokens/cost, tool-call flow, and answer quality with and without Relith on the same tasks. [`claude-evaluation.md`](claude-evaluation.md) does the same for Claude Code with a script, and reports twelve sessions.

@@ -33,7 +33,7 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 | **Search** | Regex over files | Structural (AST) patterns | Regex + keyword + semantic (hosted) | Full-text over a shared index |
 | **Multi-repo** | Per invocation | Per directory | Yes (hosted) | Yes - one index |
 | **Symbols & references** | No | Partial (structural) | Yes (SCIP) | Heuristic extraction; precision varies by language |
-| **Callers/callees & graph** | No | No | Yes (code navigation) | Yes (knowledge graph) |
+| **Callers/callees & graph** | No | No | Yes (code navigation) | Yes, also between repositories over HTTP |
 | **Git-aware context** | No | No | Yes (hosted) | Yes (commits, history, blame, diffs) |
 | **MCP-native** | No | No | Yes (Enterprise instance) | Yes, local stdio |
 | **Data locality** | Local | Local | SaaS or self-host | Local |
@@ -42,11 +42,13 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 ## Features
 
 - **MCP-native** - nine tools for AI assistants: code search, symbols with their callers, file links, Git history, and shared project notes
+- **Never old code** - before every answer, changed files are read again, so an agent sees the edit it has just made, with or without the daemon
+- **Links between repositories** - an HTTP endpoint is linked to the code in other repositories that calls it, and a package to the repositories that depend on it
 - **Small answers** - results carry line numbers and `get_file_content` reads line ranges, so agents fetch the part they need instead of whole files
 - **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), the commits behind any range of lines, and full patches between any two refs
 - **One question, one answer** - a function comes with its source, every caller by name, and the places that pass it as a value
-- **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, plus heuristic reference co-occurrence edges
-- **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; relevant notes appear in other answers unasked and say when their file has changed since. Semantic retrieval is planned for v0.9.
+- **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, and calls between files. For Go, Java, JavaScript and TypeScript a call only counts if the file can reach its target; [compared with their compilers](docs/benchmarks.md#accuracy-of-links) 8 to 17 % of these links are wrong
+- **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; relevant notes appear in other answers unasked and say when their file has changed since. In Claude Code, hooks show them and ask for new ones
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
 - **Dashboard** - every indexed file is a point in space, gathered by folder and project and tied to the file it is linked to most. Search lights up the matches, and selecting a file shows what uses it. No scripts or fonts from other sites
 - **Multi-repo** - index unlimited repos, search across all at once
@@ -83,7 +85,7 @@ curl -fsSL https://raw.githubusercontent.com/cryskram/relith/main/uninstall.sh |
 ./bin/relith index
 ./bin/relith search "your query"
 
-# Wire your AI agent (OpenCode, Cursor, Claude Code)
+# Wire your AI agents (Claude Code, Codex, Cursor, Gemini, ...)
 ./bin/relith install
 
 # Daemon: REST API + dashboard + file watcher
@@ -105,8 +107,8 @@ Interactive commands (`index`, `remove`, `serve`) render a Bubble Tea TUI automa
 | `relith search <query>` | Full-text search across all indexed code |
 | `relith status` | Show indexing status with file/chunk counts |
 | `relith serve` | Start the daemon (REST API + dashboard + file watcher) |
-| `relith install` | Auto-configure MCP for OpenCode, Cursor, Claude Code |
-| `relith uninstall` | Remove relith MCP configuration from agents |
+| `relith install` | Configure the AI agents found on this machine |
+| `relith uninstall` | Remove Relith from their configuration |
 | `relith db vacuum` | Reclaim unused database space |
 | `relith version` | Print the version |
 | `relith search <query> --limit=N` | Limit search results |
@@ -121,6 +123,8 @@ relith install --agent=cursor  # or target a specific one
 relith install --agent=code    # Claude Code
 ```
 
+Agents it knows: `opencode`, `code` (Claude Code), `codex`, `cursor`, `gemini`, `windsurf`, `copilot`, `kiro` and `pi`.
+
 ### Tools
 
 Nine tools, one for each thing an assistant can start from:
@@ -128,10 +132,10 @@ Nine tools, one for each thing an assistant can start from:
 | Tool | Question it answers |
 |------|---------------------|
 | `search_code` | Where is X? How does X work? What did earlier agents note about it? |
-| `find_symbol` | What is this function, who calls it, and where else is it used? |
+| `find_symbol` | What is this function, who calls it, also from other repositories, and where else is it used? |
 | `get_file_content` | What do these lines say? |
 | `get_file_outline` | What is in this file, what does it use, and what uses it? |
-| `get_overview` | Which repositories are there, and how is one laid out? |
+| `get_overview` | Which repositories are there, how is one laid out, and which others is it connected to? |
 | `get_history` | When, why and by whom was this repository, file or line changed? |
 | `get_diff` | What did a commit or branch change? |
 | `save_context` | Remember this for the next agent, or correct a note |
@@ -163,7 +167,15 @@ archive_context(repo_name, id)
 
 A note on an indexed file says when that file has changed since. Updating a note with its `id` changes only the fields you pass and ties it to the file as it is now; the `id` alone confirms that it still holds.
 
-Entries record the MCP client name as author and preserve optional source/path references. Saving is explicit; archived entries stay in the database but are excluded from search. Do not store credentials, secrets, or unverified assumptions. This v0.8 search is lexical, not semantic.
+In Claude Code, `relith install` also adds three hooks to its `settings.json`:
+
+- when a session starts, it sees the latest notes on the repository
+- when it reads or edits a file, it sees the notes on that file, each once per session
+- when a session that edited files ends, it is asked once whether it learned something worth a note
+
+They only act in indexed repositories, and run locally. `relith uninstall` removes them. Other agents get the notes with the answers of the tools.
+
+Entries record the MCP client name as author and preserve optional source/path references. Agents save notes themselves, so read them now and then; archived entries stay in the database but are excluded from search. Do not store credentials, secrets, or unverified assumptions. Notes are found by their words, not by meaning.
 
 ## REST API
 
@@ -211,7 +223,7 @@ MIT - see [LICENSE](LICENSE).
 
 ## Upgrading
 
-Run `relith index` once after upgrading to v0.8. Every file is read again so that line numbers, symbols and import links are rebuilt; saved notes are kept.
+Run `relith index` once after upgrading to v0.8. Every file is read again so that line numbers, symbols and links are rebuilt; saved notes are kept. Then run `relith install` again to add the hooks. [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 ## Contributing
 
