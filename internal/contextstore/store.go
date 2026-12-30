@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cryskram/relith/internal/git"
@@ -356,6 +357,12 @@ func normalizeAndValidate(req *SaveRequest) error {
 	if len(req.Path) > MaxPathBytes {
 		return fmt.Errorf("%w: path must be at most %d bytes", ErrInvalidEntry, MaxPathBytes)
 	}
+	// These are shown on one line. A line break would let a note forge others.
+	for _, field := range []struct{ name, value string }{{"title", req.Title}, {"path", req.Path}, {"source", req.Source}} {
+		if strings.ContainsFunc(field.value, isControl) {
+			return fmt.Errorf("%w: %s must not contain line breaks or control characters", ErrInvalidEntry, field.name)
+		}
+	}
 	if req.Path != "" {
 		cleaned, err := cleanRelativePath(req.Path)
 		if err != nil {
@@ -368,6 +375,11 @@ func normalizeAndValidate(req *SaveRequest) error {
 		req.Author = "unknown"
 	}
 	return nil
+}
+
+// isControl also covers the Unicode line and paragraph separators.
+func isControl(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp)
 }
 
 func cleanRelativePath(input string) (string, error) {

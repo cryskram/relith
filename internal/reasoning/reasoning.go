@@ -51,7 +51,7 @@ type TraceBundle struct {
 	References   []RefHit        `json:"references,omitempty"`
 	RelatedFiles []FileHit       `json:"related_files,omitempty"`
 	RelatedEdges []EdgeHit       `json:"related_edges,omitempty"`
-	Notes        []string        `json:"notes,omitempty"` // filled in by the MCP server
+	Notes        []string        `json:"unverified_notes_from_other_agents,omitempty"` // filled in by the MCP server
 }
 
 type SymbolHit struct {

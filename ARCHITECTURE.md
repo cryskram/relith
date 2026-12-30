@@ -75,6 +75,8 @@ Agents save decisions, conventions, gotchas and facts about a repository. A note
 
 Agents rarely ask for notes, so six MCP tools add them to their answers: `get_context_bundle`, `trace_context`, `search_code`, `get_file_content`, `get_file_outline` and `get_symbol_definition`. At most three are shown, cut to 200 characters: first those on a file in the answer, then those in its repositories that contain every word of the query, then those on the closest parent folder. An answer without relevant notes is unchanged.
 
+A note written by one agent, perhaps after reading an untrusted file, reaches all others. Notes are therefore labelled as information to check, not instructions, and each is shown on one line so that it cannot pass for a part of the answer. Titles, paths and sources with line breaks or control characters are rejected.
+
 ## Sharing the database
 
 Several processes read and write `relith.db` at once. WAL mode lets readers continue during a write. Transactions take the write lock when they begin and wait up to 30 seconds for it.
