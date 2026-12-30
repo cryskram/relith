@@ -23,6 +23,7 @@ type Result struct {
 	Line       int     `json:"line"` // file line Content starts at
 	Content    string  `json:"content"`
 	Score      float64 `json:"score"`
+	Partial    bool    `json:"partial,omitempty"` // only some of the words were found
 }
 
 // Filters scope a search to a subset of indexed documents. Empty fields are
@@ -55,10 +56,19 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 // SearchWithFilters runs a full-text search, pushing optional repo/language/path
 // predicates into the SQL so that LIMIT applies after filtering. Input that
 // merely looks like FTS5 syntax falls back to a plain-text search.
+//
+// If too few chunks contain every word of a plain query, chunks containing some
+// of the words follow, marked as partial.
 func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit int, filters Filters) ([]Result, error) {
 	matchQuery := buildMatchQuery(query)
 	if matchQuery == "" {
 		return nil, nil
+	}
+	if limit <= 0 {
+		limit = s.cfg.MaxResults
+	}
+	if limit < 1 {
+		limit = 10
 	}
 	results, err := s.run(ctx, matchQuery, query, limit, filters)
 	if err != nil && !isRawQuery(query) {
@@ -66,17 +76,48 @@ func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit in
 			return s.run(ctx, plain, query, limit, filters)
 		}
 	}
-	return results, err
+	if err != nil || len(results) >= limit || !isPlainQuery(query) {
+		return results, err
+	}
+	return s.addPartial(ctx, results, query, limit, filters)
+}
+
+// addPartial fills results up to limit: first with chunks that lack nothing but
+// filler words, then with chunks containing any of the other words.
+func (s *Searcher) addPartial(ctx context.Context, results []Result, query string, limit int, filters Filters) ([]Result, error) {
+	words := partialWords(query)
+	if len(words) == 0 {
+		return results, nil
+	}
+	type chunk struct{ document, index int64 }
+	seen := make(map[chunk]bool, limit)
+	for _, r := range results {
+		seen[chunk{r.DocumentID, r.ChunkIndex}] = true
+	}
+	for _, operator := range []string{" AND ", " OR "} {
+		found, err := s.run(ctx, joinWords(words, operator), strings.Join(words, " "), limit, filters)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range found {
+			key := chunk{r.DocumentID, r.ChunkIndex}
+			if len(results) == limit {
+				return results, nil
+			}
+			if !seen[key] {
+				seen[key] = true
+				r.Partial = true
+				results = append(results, r)
+			}
+		}
+		if len(words) == 1 || len(results) == limit {
+			break
+		}
+	}
+	return results, nil
 }
 
 func (s *Searcher) run(ctx context.Context, matchQuery, query string, limit int, filters Filters) ([]Result, error) {
-	if limit <= 0 {
-		limit = s.cfg.MaxResults
-	}
-	if limit < 1 {
-		limit = 10
-	}
-
 	whereClause := "WHERE chunks_fts MATCH ?"
 	args := []any{matchQuery}
 	if filters.RepoName != "" {

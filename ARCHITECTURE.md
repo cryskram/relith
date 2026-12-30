@@ -69,7 +69,7 @@ Edges connect files:
 
 ## Search
 
-Plain words are matched as prefixes and all must occur. Uppercase `AND`, `OR`, `NOT` and `NEAR`, quoted phrases and `word*` use FTS5 syntax, and `fts:` passes a query through unchanged. Results are ranked by BM25, with a boost for files whose path contains the query. Excerpts start just above the first matching line and carry their line number.
+Plain words are matched as prefixes. Code containing every word comes first; if that does not fill the limit, code containing some of the words follows, marked `partial`. This second pass ignores filler words such as `how` or `the` and uses at most the four longest others, because ranking takes longer with every common word. Uppercase `AND`, `OR`, `NOT` and `NEAR`, quoted phrases and `word*` use FTS5 syntax, and `fts:` passes a query through unchanged; such queries never return partial matches. Results are ranked by BM25, with a boost for files whose path contains the query. Excerpts start just above the first matching line and carry their line number.
 
 ## Notes
 

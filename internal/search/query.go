@@ -1,8 +1,11 @@
 package search
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // fts5KeywordOperators are explicit, uppercase FTS5 boolean operators. Requiring
@@ -80,6 +83,59 @@ func buildMatchQuery(input string) string {
 		return input
 	}
 	return plainMatchQuery(input)
+}
+
+func isPlainQuery(input string) bool {
+	return !isRawQuery(input) && !hasFTS5Operators(input)
+}
+
+// fillerWords carry the grammar of a question, not its subject.
+var fillerWords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true,
+	"as": true, "at": true, "be": true, "by": true, "can": true, "do": true,
+	"does": true, "for": true, "from": true, "how": true, "i": true,
+	"if": true, "in": true, "into": true, "is": true, "it": true, "its": true,
+	"me": true, "of": true, "on": true, "or": true, "please": true, "show": true,
+	"that": true, "the": true, "there": true, "this": true, "to": true, "we": true,
+	"what": true, "when": true, "where": true, "which": true, "who": true,
+	"why": true, "with": true, "you": true,
+}
+
+// maxPartialWords bounds the time for ranking chunks that contain any of the
+// words, which grows with the number of words and of chunks they occur in.
+const maxPartialWords = 4
+
+// partialWords returns the words worth finding on their own: all but fillers and
+// single characters, unless nothing else is left. Of many words it keeps the
+// longest, which are usually the rarest. It returns none if the query is a
+// single word, which has no parts.
+func partialWords(query string) []string {
+	var all, useful []string
+	for _, word := range excerptTerms(query) {
+		if strings.Trim(word, "_") == "" || slices.Contains(all, word) {
+			continue
+		}
+		all = append(all, word)
+		if !fillerWords[word] && utf8.RuneCountInString(word) > 1 {
+			useful = append(useful, word)
+		}
+	}
+	if len(all) < 2 {
+		return nil
+	}
+	if len(useful) == 0 {
+		useful = all
+	}
+	slices.SortStableFunc(useful, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	return useful[:min(len(useful), maxPartialWords)]
+}
+
+func joinWords(words []string, operator string) string {
+	parts := make([]string, len(words))
+	for i, word := range words {
+		parts[i] = escapeFTS5Term(word) + "*"
+	}
+	return strings.Join(parts, operator)
 }
 
 const rawPrefix = "fts:"

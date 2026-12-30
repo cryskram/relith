@@ -267,11 +267,19 @@ func (e *Engine) Trace(ctx context.Context, req TraceRequest) (TraceBundle, erro
 }
 
 func (e *Engine) collectSearchHits(ctx context.Context, query string, terms []string, limit int, repoName string) ([]search.Result, error) {
+	// Files containing every word come before files containing some of them.
+	byRelevance := func(a, b search.Result) int {
+		if a.Partial != b.Partial {
+			if b.Partial {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.DocumentID, b.DocumentID))
+	}
 	seen := map[int64]search.Result{}
-	add := func(result search.Result, reasonBoost float64) {
-		existing, ok := seen[result.DocumentID]
-		if !ok || result.Score+reasonBoost > existing.Score {
-			result.Score += reasonBoost
+	add := func(result search.Result) {
+		if existing, ok := seen[result.DocumentID]; !ok || byRelevance(result, existing) < 0 {
 			seen[result.DocumentID] = result
 		}
 	}
@@ -298,20 +306,13 @@ func (e *Engine) collectSearchHits(ctx context.Context, query string, terms []st
 			return nil, err
 		}
 		for _, hit := range hits {
-			add(hit, item.boost)
+			hit.Score += item.boost
+			hit.Partial = hit.Partial || item.q != query
+			add(hit)
 		}
 	}
 
-	var out []search.Result
-	for _, h := range seen {
-		out = append(out, h)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Score == out[j].Score {
-			return out[i].DocumentID < out[j].DocumentID
-		}
-		return out[i].Score > out[j].Score
-	})
+	out := slices.SortedFunc(maps.Values(seen), byRelevance)
 	if len(out) > limit {
 		out = out[:limit]
 	}
