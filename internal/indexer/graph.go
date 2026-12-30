@@ -128,16 +128,25 @@ const genericNames = `
   'make', 'map', 'new', 'panic', 'print', 'printf', 'range', 'recover',
   'require', 'return', 'select', 'sprintf', 'test', 'type', 'var'`
 
-// possibleInJS drops links that JavaScript and TypeScript rule out: a module can
-// only call what it imports, directly or through an index file that exports it
-// again. Files without imports may be plain scripts, which share all names.
-const possibleInJS = `(
-  (SELECT language FROM documents WHERE id = source) NOT IN ('JavaScript', 'TypeScript')
-  OR NOT EXISTS (SELECT 1 FROM graph_edges WHERE source_doc_id = source AND kind = 'imports')
-  OR EXISTS (SELECT 1 FROM graph_edges WHERE source_doc_id = source AND target_doc_id = target AND kind = 'imports')
-  OR EXISTS (SELECT 1 FROM graph_edges a JOIN graph_edges b ON b.source_doc_id = a.target_doc_id AND b.kind = 'imports'
-    JOIN documents d ON d.id = a.target_doc_id
-    WHERE a.source_doc_id = source AND a.kind = 'imports' AND b.target_doc_id = target AND d.path LIKE '%index.%'))`
+// possible drops links that a language rules out: a file can only call what is in
+// its own package or what it imports. Within a Java package nothing is imported, but
+// the class is named. In JavaScript and TypeScript that may be
+// through an index file that exports it again, and files without imports may be
+// plain scripts, which share all names. An import edge of a Go file leads to one
+// file that stands for the whole package.
+const possible = `CASE s.language
+  WHEN 'Go' THEN s.dir = t.dir OR EXISTS (SELECT 1 FROM imported i JOIN files f ON f.id = i.target WHERE i.source = s.id AND f.dir = t.dir)
+  WHEN 'Java' THEN EXISTS (SELECT 1 FROM imported i WHERE i.source = s.id AND i.target = t.id)
+    OR (s.dir = t.dir AND EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id = s.id
+      AND INSTR(c.content, REPLACE(SUBSTR(t.path, LENGTH(t.dir) + 1), '.java', '')) > 0))
+  WHEN 'JavaScript' THEN ` + possibleInJS + `
+  WHEN 'TypeScript' THEN ` + possibleInJS + `
+  ELSE TRUE END`
+
+const possibleInJS = `NOT EXISTS (SELECT 1 FROM imported i WHERE i.source = s.id)
+    OR EXISTS (SELECT 1 FROM imported i WHERE i.source = s.id AND i.target = t.id)
+    OR EXISTS (SELECT 1 FROM imported i JOIN files f ON f.id = i.target JOIN imported j ON j.source = i.target
+      WHERE i.source = s.id AND j.target = t.id AND f.path LIKE '%index.%')`
 
 // referenceEdges builds the statement that links files calling a name to the
 // files defining it. defs yields the symbols s in documents d to consider, calls
@@ -159,11 +168,18 @@ links AS (
   SELECT r.doc_id AS source, defs.doc_id AS target, COUNT(*) AS weight FROM ` + calls + `
     AND r.doc_id != defs.doc_id AND r.name NOT IN (SELECT name FROM common)
   GROUP BY r.doc_id, defs.doc_id
+),
+files AS MATERIALIZED (
+  SELECT id, language, path, RTRIM(path, REPLACE(REPLACE(path, '/', ''), '\', '')) AS dir FROM documents WHERE repo_id = ?1
+),
+imported AS MATERIALIZED (
+  SELECT source_doc_id AS source, target_doc_id AS target FROM graph_edges WHERE repo_id = ?1 AND kind = 'imports'
 )
 INSERT OR IGNORE INTO graph_edges (repo_id, source_doc_id, target_doc_id, kind, weight)
 SELECT ?1, source, target, 'references', weight FROM (
-  SELECT *, ROW_NUMBER() OVER (PARTITION BY source ORDER BY weight DESC, target) AS position FROM links
-  WHERE ` + possibleInJS + `
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY source ORDER BY weight DESC, target) AS position
+  FROM links JOIN files s ON s.id = source JOIN files t ON t.id = target
+  WHERE ` + possible + `
 )
 WHERE position <= 25`
 }

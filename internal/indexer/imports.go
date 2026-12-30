@@ -39,13 +39,14 @@ var (
 type importResolver struct {
 	root      string
 	docs      map[string]db.Document
-	goModules map[string]string // module path to its directory
-	goPackage map[string]string // directory to the file standing in for the package
-	js        *jsModules        // nil until a file needs it
+	goModules map[string]string   // module path to its directory
+	goPackage map[string]string   // directory to the file standing in for the package
+	classes   map[string][]string // file name to the Java and Kotlin files with it
+	js        *jsModules          // nil until a file needs it
 }
 
 func newImportResolver(root string, docs map[string]db.Document) *importResolver {
-	r := &importResolver{root: root, docs: docs, goModules: map[string]string{}, goPackage: map[string]string{}}
+	r := &importResolver{root: root, docs: docs, goModules: map[string]string{}, goPackage: map[string]string{}, classes: map[string][]string{}}
 	for path := range docs {
 		dir, name := filepath.Dir(path), filepath.Base(path)
 		if name == "go.mod" {
@@ -54,6 +55,9 @@ func newImportResolver(root string, docs map[string]db.Document) *importResolver
 					r.goModules[m[1]] = dir
 				}
 			}
+		}
+		if ext := filepath.Ext(name); ext == ".java" || ext == ".kt" {
+			r.classes[name] = append(r.classes[name], path)
 		}
 		if filepath.Ext(name) == ".go" && !strings.HasSuffix(name, "_test.go") {
 			if best, ok := r.goPackage[dir]; !ok || betterGoFile(path, best) {
@@ -141,10 +145,8 @@ func (r *importResolver) importTargets(doc db.Document) ([]string, error) {
 	default:
 		srcRoot := sourceRootFromPackage(doc.Path, ownPackageDecl(content, lang), lang)
 		switch lang {
-		case "Java":
-			each(javaImportRe, func(name string) string { return r.packageFile(srcRoot, name, ".java") })
-		case "Kotlin":
-			each(javaImportRe, func(name string) string { return r.packageFile(srcRoot, name, ".kt") })
+		case "Java", "Kotlin":
+			each(javaImportRe, func(name string) string { return r.javaClass(srcRoot, name) })
 		case "C#":
 			each(csharpUsingRe, func(name string) string { return r.packageFile(srcRoot, name, ".cs") })
 		case "PHP":
@@ -247,6 +249,35 @@ func (r *importResolver) rustModule(relPath, name string) string {
 func (r *importResolver) packageFile(srcRoot, name, ext string) string {
 	path := strings.ReplaceAll(name, ".", string(filepath.Separator)) + ext
 	return r.firstIndexed(filepath.Join(srcRoot, path), path)
+}
+
+// javaClass finds the file of an imported class, in the same source root if it
+// is there, or else in that of another module. The name may go on after the
+// class, with a nested class or a static member.
+func (r *importResolver) javaClass(srcRoot, name string) string {
+	for range 3 {
+		path := strings.ReplaceAll(name, ".", string(filepath.Separator))
+		best := ""
+		for _, ext := range []string{".java", ".kt"} {
+			for _, candidate := range r.classes[filepath.Base(path)+ext] {
+				if candidate == filepath.Join(srcRoot, path+ext) {
+					return candidate
+				}
+				if strings.HasSuffix("/"+filepath.ToSlash(candidate), "/"+filepath.ToSlash(path)+ext) && (best == "" || candidate < best) {
+					best = candidate
+				}
+			}
+		}
+		if best != "" {
+			return best
+		}
+		cut := strings.LastIndex(name, ".")
+		if cut < 0 {
+			break
+		}
+		name = name[:cut]
+	}
+	return ""
 }
 
 func (r *importResolver) phpClass(srcRoot, name string) string {
