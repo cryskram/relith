@@ -129,8 +129,12 @@ func (h *handlers) drawWall(w http.ResponseWriter, r *http.Request) {
 			inks[i] = known
 			return
 		}
-		// A file that is gone has no lines until the index knows it too.
-		content, _ := indexer.ReadFileContent(filepath.Join(repos[f.repo].Path, f.path), maxFileSize)
+		// A file may be away for a moment, during a checkout for example. It has
+		// no lines and no hash then, so that it is read again.
+		content, err := indexer.ReadFileContent(filepath.Join(repos[f.repo].Path, f.path), maxFileSize)
+		if err != nil {
+			return
+		}
 		inks[i].hash = f.hash
 		inks[i].lines, inks[i].cells = drawInk(content)
 	})
@@ -174,7 +178,7 @@ func (h *handlers) drawWall(w http.ResponseWriter, r *http.Request) {
 		if len(changed) == 0 || dirty[f.repo][f.path] {
 			changed = append([]int64{f.modified}, changed...)
 		}
-		header.Files[i] = wallFile{f.id, f.repo, f.path, f.language, inks[i].lines, changed, f.hash}
+		header.Files[i] = wallFile{f.id, f.repo, f.path, f.language, inks[i].lines, changed, inks[i].hash}
 	}
 	h.wall.mu.Unlock()
 
@@ -261,9 +265,9 @@ func (h *handlers) changes(w http.ResponseWriter, r *http.Request) {
 		Time  string   `json:"time"`
 		Files int64    `json:"files"`
 		Repos int64    `json:"repos"`
-		New   [][2]any `json:"new"` // [id, hash]
+		New   [][3]any `json:"new"` // [id, hash, path]
 	}
-	answer.New = [][2]any{}
+	answer.New = [][3]any{}
 	err := h.database.QueryRowContext(r.Context(),
 		`SELECT strftime('%Y-%m-%d %H:%M:%S', 'now'), (SELECT COUNT(*) FROM documents), (SELECT COUNT(*) FROM repositories)`).
 		Scan(&answer.Time, &answer.Files, &answer.Repos)
@@ -277,21 +281,21 @@ func (h *handlers) changes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, answer)
 }
 
-func (h *handlers) changedFiles(ctx context.Context, since string, files *[][2]any) error {
+func (h *handlers) changedFiles(ctx context.Context, since string, files *[][3]any) error {
 	// A file gets its time when it is written, but others see it only when the
 	// transaction ends, so a minute is repeated. Hashes tell what is known.
-	rows, err := h.database.QueryContext(ctx, `SELECT id, hash FROM documents WHERE updated_at >= datetime(?, '-60 seconds')`, since)
+	rows, err := h.database.QueryContext(ctx, `SELECT id, hash, path FROM documents WHERE updated_at >= datetime(?, '-60 seconds')`, since)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id int64
-		var hash string
-		if err := rows.Scan(&id, &hash); err != nil {
+		var hash, path string
+		if err := rows.Scan(&id, &hash, &path); err != nil {
 			return err
 		}
-		*files = append(*files, [2]any{id, hash})
+		*files = append(*files, [3]any{id, hash, path})
 	}
 	return rows.Err()
 }

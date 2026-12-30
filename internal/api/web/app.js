@@ -81,11 +81,15 @@ async function loadWall() {
     file.repo = repos[file.repo]
     file.repo.files.push(file)
     const old = known.get(file.id)
-    if (!first && old?.hash !== file.hash) file.flash = performance.now()
+    if (!first && (old?.hash !== file.hash || old.path !== file.path)) file.flash = performance.now()
     else if (old) file.flash = old.flash
   })
   byID = new Map(files.map(file => [file.id, file]))
   texts.clear()
+  const kept = item => ({ ...item, file: byID.get(item.file.id) })
+  hits = hits.map(kept).filter(hit => hit.file)
+  found = new Set(hits.map(hit => hit.file))
+  if (marked) marked = byID.has(marked.file.id) ? kept(marked) : null
   build(first || isHome())
   countWeeks()
   connections = new Map()
@@ -151,16 +155,22 @@ async function refresh(ids) {
 
 // watch asks what the index has learned since the last time.
 async function watch() {
+  const begun = performance.now()
   try {
     const news = await getJSON('/v1/changes?since=' + encodeURIComponent(changedAt))
+    // The id of a deleted file may belong to another one now.
+    const moved = news.new.some(([id, , path]) => byID.get(id)?.path !== path)
     const changed = news.new.filter(([id, hash]) => byID.get(id)?.hash !== hash).map(([id]) => id)
-    const same = news.files === files.length && news.repos === repos.length && changed.every(id => byID.has(id))
+    const same = news.files === files.length && news.repos === repos.length && !moved
     if (!same || changed.length > 200 || (changed.length && !await refresh(changed))) {
       await loadWall()
       render(false)
     }
     changedAt = news.time
-    if (changed.length || !same) announce()
+    if (changed.length || !same) {
+      announce(files.filter(file => file.flash >= begun))
+      if (query.length > 1) search(query, true)
+    }
     say(files.length ? '' : empty())
   } catch {
     say('Relith does not answer. This page goes on when it runs again.')
@@ -171,9 +181,9 @@ async function watch() {
 const say = (...content) => $('message').replaceChildren(...content.flat())
 const empty = () => ['Nothing is indexed yet. Add a repository in a terminal, and it appears here.', h('code', {}, 'relith repo add ~/path/to/repository')]
 
-// announce shows the file that changed last, and goes there when following.
-function announce() {
-  const file = files.reduce((a, b) => (b.flash > (a?.flash || 0) ? b : a), null)
+// announce shows a file that has just changed, and goes there when following.
+function announce(changed) {
+  const file = changed[0]
   wake()
   if (!file) return
   $('latest').hidden = false
@@ -355,6 +365,7 @@ function zoomBy(factor, x = width / 2, y = height / 2) {
 let marked = null // { file, line }, the line someone went to, counted from 1
 
 function showLine(file, line) {
+  line = Math.min(line, file.lines) // only the beginning of a very long file is on the wall
   marked = { file, line }
   const [x, y] = position(file, line ? HEAD + line - 1 : HEAD + Math.min(file.lines, 18))
   const zoom = Math.min(21, (width - covered()) / COLUMN * (narrow.matches ? .97 : .7))
@@ -563,10 +574,11 @@ let visited = -1
 let typing = 0
 let asking = null
 
-async function search(text) {
+// search lights up lines, or finds them again after files have changed.
+async function search(text, again = false) {
   asking?.abort()
   query = text.trim()
-  visited = -1
+  if (!again) visited = -1
   let total = 0
   if (query.length > 1) {
     asking = new AbortController()
@@ -585,7 +597,7 @@ async function search(text) {
   }
   found = new Set(hits.map(hit => hit.file))
   const where = new Set(hits.map(hit => hit.file.repo)).size
-  $('found').textContent = query.length < 2 ? '' : total ? `${count(total, 'line')} in ${count(where, 'repository', 'repositories')}` : 'No line says that'
+  if (!again || visited < 0) $('found').textContent = query.length < 2 ? '' : total ? `${count(total, 'line')} in ${count(where, 'repository', 'repositories')}` : 'No line says that'
   statesOld = true
   wake()
 }

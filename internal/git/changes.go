@@ -28,16 +28,22 @@ func ChangeTimes(ctx context.Context, workdir string) (map[string][]int64, error
 	return times, nil
 }
 
-// ModifiedFiles returns the files below workdir that differ from the last commit
-// or are not in it.
+// ModifiedFiles returns the files below workdir that differ from the last
+// commit, staged or not, or are not in it.
 func ModifiedFiles(ctx context.Context, workdir string) (map[string]bool, error) {
-	out, err := run(ctx, workdir, "-c", "core.quotepath=off", "ls-files", "--modified", "--others", "--exclude-standard")
-	if err != nil {
-		return nil, err
-	}
 	files := map[string]bool{}
-	for line := range strings.Lines(out) {
-		files[strings.TrimSuffix(line, "\n")] = true
+	for _, args := range [][]string{
+		// Without the lock, an agent can commit at the same moment.
+		{"--no-optional-locks", "-c", "core.quotepath=off", "diff", "--relative", "--name-only", "HEAD"},
+		{"-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard"},
+	} {
+		out, err := run(ctx, workdir, args...)
+		if err != nil {
+			return nil, err
+		}
+		for line := range strings.Lines(out) {
+			files[strings.TrimSuffix(line, "\n")] = true
+		}
 	}
 	return files, nil
 }
