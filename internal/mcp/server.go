@@ -68,9 +68,7 @@ func (s *Server) registerTools() {
 	s.tools["archive_context"] = s.handleArchiveContext
 	s.tools["find_symbol"] = s.handleFindSymbol
 	s.tools["get_file_outline"] = s.handleGetFileOutline
-	s.tools["get_recent_commits"] = s.handleGetRecentCommits
-	s.tools["get_file_history"] = s.handleGetFileHistory
-	s.tools["get_blame"] = s.handleGetBlame
+	s.tools["get_history"] = s.handleGetHistory
 	s.tools["get_diff"] = s.handleGetDiff
 }
 

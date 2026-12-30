@@ -19,4 +19,7 @@ var removedTools = map[string]string{
 	"get_related_files":     "get_related_files was replaced by get_file_outline, which lists the files on both sides",
 	"trace_dependency":      "trace_dependency was replaced by get_file_outline, which lists direct links on both sides; call it again for the next step",
 	"query_graph":           "query_graph was removed: get_file_outline lists the files linked to one file, get_overview the most connected files",
+	"get_recent_commits":    "get_recent_commits was replaced by get_history: pass repo_name",
+	"get_file_history":      "get_file_history was replaced by get_history: pass repo_name and path",
+	"get_blame":             "get_blame was replaced by get_history: pass repo_name, path, start_line and end_line",
 }
