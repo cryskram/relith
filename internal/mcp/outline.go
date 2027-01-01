@@ -63,18 +63,10 @@ func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any
 	return s.textContent(sb.String() + s.notes(ctx, repo.ID, "", doc.ID))
 }
 
-const (
-	maxChangedWith = 8
-	// A file changed together with another one fewer times than this, or in a
-	// smaller share of its commits, may have done so by chance.
-	minChangedWith      = 3
-	minChangedWithShare = 4 // a quarter
-)
+const maxChangedWith = 8
 
 func writeTogether(sb *strings.Builder, files []git.Together, commits int) {
-	often := slices.DeleteFunc(files, func(f git.Together) bool {
-		return f.Times < minChangedWith || f.Times*minChangedWithShare < commits
-	})
+	often := git.Often(files, commits)
 	if len(often) == 0 {
 		return
 	}

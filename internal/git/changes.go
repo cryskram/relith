@@ -93,3 +93,9 @@ func ChangedWith(ctx context.Context, workdir, path string) (files []Together, c
 	slices.SortFunc(files, func(a, b Together) int { return cmp.Or(cmp.Compare(b.Times, a.Times), strings.Compare(a.Path, b.Path)) })
 	return files, commits, nil
 }
+
+// Often keeps the files that changed together at least three times, and in a
+// quarter of the commits. Others may have done so by chance.
+func Often(files []Together, commits int) []Together {
+	return slices.DeleteFunc(files, func(f Together) bool { return f.Times < 3 || f.Times*4 < commits })
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cryskram/relith/internal/db"
+	"github.com/cryskram/relith/internal/git"
 	"github.com/cryskram/relith/internal/indexer"
 	"github.com/cryskram/relith/internal/reasoning"
 	"github.com/cryskram/relith/internal/search"
@@ -288,7 +289,8 @@ func (h *handlers) hubs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-// links returns the files one file uses and the files that use it.
+// links returns the files one file uses, the files that use it, and those that
+// often changed in the same commits.
 func (h *handlers) links(w http.ResponseWriter, r *http.Request) {
 	repo, ok := h.repo(w, r)
 	if !ok {
@@ -307,7 +309,11 @@ func (h *handlers) links(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 		Kind string `json:"kind"`
 	}
-	uses, usedBy := []link{}, []link{}
+	type together struct {
+		Path  string `json:"path"`
+		Times int    `json:"times"`
+	}
+	uses, usedBy, often := []link{}, []link{}, []together{}
 	for _, row := range rows {
 		if row.SourceID == doc.ID {
 			uses = append(uses, link{row.TargetPath, row.Kind})
@@ -315,7 +321,12 @@ func (h *handlers) links(w http.ResponseWriter, r *http.Request) {
 			usedBy = append(usedBy, link{row.SourcePath, row.Kind})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string][]link{"uses": uses, "usedBy": usedBy})
+	// Without git, or if it takes too long, the rest is useful on its own.
+	files, commits, _ := git.ChangedWith(r.Context(), repo.Path, doc.Path)
+	for _, f := range git.Often(files, commits) {
+		often = append(often, together{f.Path, f.Times})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"uses": uses, "usedBy": usedBy, "together": often})
 }
 
 func (h *handlers) search(w http.ResponseWriter, r *http.Request) {
