@@ -209,6 +209,7 @@ async function watch() {
       announce(files.filter(file => file.flash >= begun))
       if (query.length > 1) search(query, true)
     }
+    rail() // the times in it go on
     say(files.length ? '' : empty())
   } catch {
     say('Relith does not answer. This page goes on when it runs again.')
@@ -512,9 +513,10 @@ function drawFolders() {
   const taken = []
   for (const repo of repos) {
     if (!repo.folders || repo.unborn || (repo.most / 1.5) * camera.zoom > 3) continue
-    for (const { name, x: fx, y: fy, w, h } of repo.folders) {
+    const wide = repo.folders.filter(folder => folder.w * camera.zoom >= 56 && folder.h * camera.zoom >= 34)
+    if (wide.filter(folder => !folder.depth).length < 2 && repo.w * camera.zoom < 300) continue // one name says nothing
+    for (const { name, x: fx, y: fy, w, h } of wide) {
       const [room, tall] = [w * camera.zoom, h * camera.zoom]
-      if (room < 56 || tall < 34) continue
       const [x, y] = screen(fx, fy)
       if (x > width || y > height || x + room < 0 || y + tall < 0) continue
       if (taken.some(([tx, ty]) => Math.abs(tx - x) < 60 && Math.abs(ty - y) < 17)) continue
@@ -906,12 +908,14 @@ const row = (title, more, note, onclick, before = []) => h('button', { type: 'bu
 // fill puts something new into the rail, and adds what has to be asked for.
 function fill(key, head, more = async () => []) {
   if (shown === key) return
+  const same = shown.split(' ', 2).join() === key.split(' ', 2).join() // only newer
+  const top = same ? $('rail').scrollTop : 0
   shown = key
   const back = address().repo && query.length > 1 && picked ? [h('button', { type: 'button', class: 'back', onclick: () => { picked = false; rail() } }, `Back to results for ${query}`)] : []
   $('rail').replaceChildren(...[back, ...head].flat(2))
-  $('rail').scrollTop = 0
+  $('rail').scrollTop = top
   more().then(
-    rest => { if (shown === key) $('rail').append(...rest.flat()) },
+    rest => { if (shown === key) { $('rail').append(...rest.flat()); if (same) $('rail').scrollTop = top } },
     err => { if (shown === key) $('rail').append(h('p', {}, 'Could not load the rest: ' + err.message)) })
 }
 
@@ -939,7 +943,7 @@ function homeRail() {
   const lines = files.reduce((sum, file) => sum + file.lines, 0)
   const ages = h('div', { class: 'ages' })
   ages.style.background = `linear-gradient(90deg in oklab, ${theme.age.join()})`
-  fill(`home ${latest[0].id} ${latest[0].times[0]} ${files.length} ${Math.floor(Date.now() / 60000)}`, [
+  fill(`home list ${latest[0].id} ${latest[0].times[0]} ${files.length} ${Math.floor(Date.now() / 60000)}`, [
     h('p', {}, `${count(files.length, 'file')} in ${count(repos.length, 'repository', 'repositories')}, ${number.format(lines)} lines. ${theme.byLanguage ? 'Colour shows the language, brightness when a file last changed.' : 'Colour shows when a file last changed.'}`),
     ages,
     h('div', { class: 'scale' }, ['A year', '3 months', '3 weeks', '3 days', 'Now'].map(text => h('span', {}, text))),
@@ -1263,7 +1267,8 @@ function resize() {
     canvas.width = width * density
     canvas.height = height * density
   }
-  if (files.length && (width !== built[0] || height !== built[1])) {
+  // On a phone the keyboard takes height away, which must not move everything.
+  if (files.length && (width !== built[0] || (height !== built[1] && !narrow.matches))) {
     remember()
     build(home)
   } else if (home) camera = everything()
@@ -1287,7 +1292,11 @@ async function start() {
   changedAt = (await getJSON('/v1/changes')).time
   await loadWall()
   say(files.length ? '' : empty())
-  new ResizeObserver(resize).observe(stage)
+  let settling = 0
+  new ResizeObserver(() => {
+    clearTimeout(settling)
+    settling = setTimeout(resize, 120)
+  }).observe(stage)
   render()
   if (location.hash.length > 1) return setTimeout(watch, 1500)
   if (files.length && !calm.matches) replay()
