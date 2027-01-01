@@ -68,7 +68,8 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 // In a plain query, words that are nowhere in the index are corrected first. If
 // too few chunks contain every word, chunks that lack only filler words follow,
 // then those with words in the middle of a name, then chunks containing some of
-// the words, marked as partial.
+// the words, marked as partial. If nothing is found because a word is misspelled
+// somewhere else in the same way, the common spelling is searched.
 func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit int, filters Filters) ([]Result, error) {
 	if limit <= 0 {
 		limit = s.cfg.MaxResults
@@ -79,7 +80,7 @@ func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit in
 	type chunk struct{ document, index int64 }
 	seen := make(map[chunk]bool, limit)
 	results := []Result{}
-	err := s.eachPass(ctx, query, func(p Pass) (bool, error) {
+	err := s.eachPass(ctx, query, func() bool { return len(results) > 0 }, func(p Pass) (bool, error) {
 		found, err := s.run(ctx, p, limit, filters)
 		if err != nil {
 			return false, err
@@ -97,11 +98,11 @@ func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit in
 }
 
 // eachPass is EachPass with what the words of the index add to it.
-func (s *Searcher) eachPass(ctx context.Context, query string, try func(Pass) (enough bool, err error)) error {
+func (s *Searcher) eachPass(ctx context.Context, query string, found func() bool, try func(Pass) (enough bool, err error)) error {
 	if !isPlainQuery(query) {
 		return EachPass(query, try)
 	}
-	corrected, err := s.Correct(ctx, query)
+	corrected, err := s.Correct(ctx, query, nil)
 	if err != nil {
 		return err
 	}
@@ -112,12 +113,19 @@ func (s *Searcher) eachPass(ctx context.Context, query string, try func(Pass) (e
 		}
 		return d.matchInside(words), nil
 	}
-	return eachPass(corrected, inside, func(p Pass) (bool, error) {
+	named := func(p Pass) (bool, error) {
 		if corrected != query {
 			p.Query = corrected
 		}
 		return try(p)
-	})
+	}
+	if err := eachPass(corrected, inside, named); err != nil || found() {
+		return err
+	}
+	if corrected = s.Suggest(ctx, corrected, nil); corrected == "" {
+		return nil
+	}
+	return eachPass(corrected, inside, named)
 }
 
 // condition is the WHERE clause that p and filters amount to.
@@ -204,7 +212,7 @@ type FileResult struct {
 // of the passes before it.
 func (s *Searcher) SearchFiles(ctx context.Context, query string, maxFiles int, filters Filters) (files []FileResult, total int, err error) {
 	seen := map[int64]bool{}
-	err = s.eachPass(ctx, query, func(p Pass) (bool, error) {
+	err = s.eachPass(ctx, query, func() bool { return len(files) > 0 }, func(p Pass) (bool, error) {
 		where, args := condition(p, filters)
 		order, orderArgs := s.order(p)
 		// The other columns come from the row with the minimum. The window counts

@@ -53,8 +53,8 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 		}
 
 		if corrected := results[0].SearchedFor; corrected != "" {
-			fmt.Printf("Some words of %q are in no indexed file. Searching for %q instead.\n\n", args[0], corrected)
-		} else if suggested := searcher.Suggest(cmd.Context(), args[0]); suggested != "" {
+			fmt.Printf("Nothing found for %q as it is spelled. Searching for %q instead.\n\n", args[0], corrected)
+		} else if suggested := searcher.Suggest(cmd.Context(), args[0], nil); suggested != "" {
 			fmt.Printf("Did you mean %q? It is far more common.\n\n", suggested)
 		}
 		fmt.Printf("%d result(s) for %q:\n\n", len(results), cmp.Or(results[0].SearchedFor, args[0]))

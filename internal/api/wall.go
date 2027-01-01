@@ -302,7 +302,10 @@ func (h *handlers) changedFiles(ctx context.Context, since string, files *[][3]a
 	return rows.Err()
 }
 
-const maxLineHits = 60000
+const (
+	maxLineHits = 60000
+	fewLines    = 10 // so few may have a typing error themselves
+)
 
 // lines finds every line that contains the text, in any case. If there is none,
 // it corrects misspelled words and finds the lines with any of the words, in files
@@ -320,10 +323,18 @@ func (h *handlers) lines(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list files: "+err.Error())
 		return
 	}
-	words, instead := []string{text}, ""
+	words, instead, suggestion := []string{text}, "", ""
 	total, hits := findLines(ctx, repos, files, words)
-	if total == 0 {
-		corrected, err := h.searcher.Correct(ctx, text)
+	counts := map[string]int{text: total}
+	count := func(ctx context.Context, word string, _ int) (int, error) {
+		if _, ok := counts[word]; !ok {
+			counts[word], _ = findLines(ctx, repos, files, []string{word})
+		}
+		return counts[word], nil
+	}
+	switch {
+	case total == 0:
+		corrected, err := h.searcher.Correct(ctx, text, count)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "correct: "+err.Error())
 			return
@@ -331,14 +342,14 @@ func (h *handlers) lines(w http.ResponseWriter, r *http.Request) {
 		if corrected != text {
 			instead = corrected
 		}
-		if main := search.MainWords(corrected); instead != "" || len(main) > 1 {
+		// Single characters would light up everything.
+		main := slices.DeleteFunc(search.MainWords(corrected), func(word string) bool { return len(word) < 2 })
+		if len(main) > 0 && !slices.Equal(main, words) {
 			words = main
 			total, hits = findLines(ctx, repos, files, words)
 		}
-	}
-	suggestion := ""
-	if instead == "" {
-		suggestion = h.searcher.Suggest(ctx, text)
+	case total < fewLines:
+		suggestion = h.searcher.Suggest(ctx, text, count)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": total, "hits": hits, "words": words, "instead": instead, "suggestion": suggestion})
 }

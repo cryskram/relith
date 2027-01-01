@@ -165,9 +165,9 @@ func (s *Server) handleSearchCode(ctx context.Context, params map[string]any) Ca
 		if notes == "" {
 			notes = s.writeNotes(ctx, repo.ID, corrected, docIDs, true)
 		}
-		fmt.Fprintf(&sb, "Some words of %q are in no indexed file. Searched for %q instead.\n", query, corrected)
+		fmt.Fprintf(&sb, "Nothing found for %q as it is spelled. Searched for %q instead.\n", query, corrected)
 	} else if len(files) < limit {
-		if suggested := s.searcher.Suggest(ctx, query); suggested != "" {
+		if suggested := s.searcher.Suggest(ctx, query, nil); suggested != "" {
 			fmt.Fprintf(&sb, "Did you mean %q? It is far more common.\n", suggested)
 		}
 	}

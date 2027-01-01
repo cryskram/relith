@@ -16,6 +16,7 @@ import (
 // and documentation that are indexed. All are in lower case.
 type dictionary struct {
 	words   map[string]int      // how often names and documents use them
+	joined  map[string]int      // the same for names of several words, such as getusername
 	inside  map[string][]string // names by a word inside them that they do not start with
 	symbols []string            // names of symbols as they are written, most used first
 	loaded  time.Time
@@ -39,7 +40,7 @@ func (s *Searcher) dictionary(ctx context.Context) (*dictionary, error) {
 	if s.known != nil && time.Since(s.known.loaded) < dictionaryAge {
 		return s.known, nil
 	}
-	d := &dictionary{words: map[string]int{}, inside: map[string][]string{}, loaded: time.Now()}
+	d := &dictionary{words: map[string]int{}, joined: map[string]int{}, inside: map[string][]string{}, loaded: time.Now()}
 	uses, symbols := map[string]int{}, map[string]bool{}
 	for _, source := range []struct {
 		query string
@@ -98,14 +99,17 @@ func (s *Searcher) eachText(ctx context.Context, query string, add func(string, 
 
 func (d *dictionary) addText(text string, n int) {
 	for _, token := range tokens(text) {
-		d.words[strings.ToLower(token)] += n
-		if words := parts(token); len(words) > 1 {
-			for _, word := range words {
-				d.words[word] += n
-			}
+		words := parts(token)
+		if len(words) > 1 {
+			d.joined[strings.ToLower(token)] += n
+		}
+		for _, word := range words {
+			d.words[word] += n
 		}
 	}
 }
+
+func (d *dictionary) has(word string) bool { return d.words[word] > 0 || d.joined[word] > 0 }
 
 // tokens cuts text where the full-text index does.
 func tokens(text string) []string {
@@ -134,7 +138,7 @@ func maxEdits(n int) int {
 	switch {
 	case n < 4:
 		return 0
-	case n < 8:
+	case n < 10:
 		return 1
 	case n < 16:
 		return 2
@@ -200,27 +204,32 @@ func (d *dictionary) meant(word string) string {
 }
 
 // nearest returns the word that differs least from the given one, and by how
-// many typing errors, among those used more than a number of times. Of several
-// it prefers those with the same first letter, which is seldom wrong, and then
-// the one used most.
+// many typing errors, among those used more than a number of times. The first
+// letter is seldom wrong, so it has to be the same. Of several it takes the one
+// used most, and rather a word than a name of several words.
 func (d *dictionary) nearest(word string, moreThan int) (near string, edits int) {
 	runes := []rune(word)
 	edits = maxEdits(len(runes))
 	if edits == 0 {
 		return "", 0
 	}
-	best := 0
-	for other, uses := range d.words {
-		if uses <= moreThan || other == word || max(len(other)-len(word), len(word)-len(other)) > 2*edits {
-			continue
+	for _, known := range []map[string]int{d.words, d.joined} {
+		best := math.MaxInt // none of the second kind replaces an equally close one of the first
+		if near == "" {
+			best = 0
 		}
-		letters := []rune(other)
-		if letters[0] == runes[0] {
-			uses *= 20
-		}
-		n := distance(runes, letters, edits)
-		if n < edits || n == edits && (uses > best || uses == best && other < near) {
-			near, edits, best = other, n, uses
+		for other, uses := range known {
+			if uses <= moreThan || other == word || max(len(other)-len(word), len(word)-len(other)) > 2*edits {
+				continue
+			}
+			letters := []rune(other)
+			if letters[0] != runes[0] {
+				continue
+			}
+			n := distance(runes, letters, edits)
+			if n < edits || n == edits && (uses > best || uses == best && other < near) {
+				near, edits, best = other, n, uses
+			}
 		}
 	}
 	return near, edits
@@ -258,11 +267,19 @@ func (s *Searcher) occurs(ctx context.Context, word string, limit int) (n int, e
 	return n, err
 }
 
-// Correct replaces the words of a plain query that are nowhere in the index by
-// what was probably meant.
-func (s *Searcher) Correct(ctx context.Context, query string) (corrected string, err error) {
+// Count returns how often a word is found, or limit if that is less.
+type Count func(ctx context.Context, word string, limit int) (int, error)
+
+// Correct replaces the words of a plain query that are found nowhere by what was
+// probably meant. Without a count, words are looked up in the full-text index,
+// which knows them by their stem.
+func (s *Searcher) Correct(ctx context.Context, query string, count Count) (corrected string, err error) {
+	stems := count == nil
+	if stems {
+		count = s.occurs
+	}
 	corrected = respell(query, func(word string) string {
-		n, failed := s.occurs(ctx, word, 1)
+		n, failed := count(ctx, word, 1)
 		if failed != nil || n > 0 {
 			return ""
 		}
@@ -271,7 +288,7 @@ func (s *Searcher) Correct(ctx context.Context, query string) (corrected string,
 			err = failed
 			return ""
 		}
-		if d.words[word] > 0 || d.words[strings.TrimSuffix(word, "s")] > 0 {
+		if d.has(word) || stems && d.has(strings.TrimSuffix(word, "s")) {
 			return ""
 		}
 		return d.meant(word)
@@ -288,13 +305,16 @@ const (
 )
 
 // Suggest returns query with its rare words replaced by similar ones that are
-// far more common, or "" if there are none.
-func (s *Searcher) Suggest(ctx context.Context, query string) string {
+// far more common, or "" if there are none. See Correct for count.
+func (s *Searcher) Suggest(ctx context.Context, query string, count Count) string {
 	if !isPlainQuery(query) {
 		return ""
 	}
+	if count == nil {
+		count = s.occurs
+	}
 	suggested := respell(query, func(word string) string {
-		n, err := s.occurs(ctx, word, rare)
+		n, err := count(ctx, word, rare)
 		if err != nil || n == 0 || n >= rare {
 			return ""
 		}
@@ -302,11 +322,11 @@ func (s *Searcher) Suggest(ctx context.Context, query string) string {
 		if err != nil {
 			return ""
 		}
-		near, _ := d.nearest(word, d.words[word])
-		if near == "" || []rune(near)[0] != []rune(word)[0] {
+		near, _ := d.nearest(word, d.words[word]+d.joined[word])
+		if near == "" {
 			return ""
 		}
-		if common, err := s.occurs(ctx, near, farMore*n); err != nil || common < farMore*n {
+		if common, err := count(ctx, near, farMore*n); err != nil || common < farMore*n {
 			return ""
 		}
 		return near
