@@ -52,6 +52,13 @@ func (s *Server) findRepo(ctx context.Context, repoName string) (db.Repository, 
 	if len(folded) > 1 {
 		return db.Repository{}, fmt.Errorf("repository name %q is ambiguous; use the exact registered spelling", repoName)
 	}
+	names := make([]string, len(repos))
+	for i, repo := range repos {
+		names[i] = repo.Name
+	}
+	if near := search.Nearest(repoName, names); near != "" {
+		return db.Repository{}, fmt.Errorf("repository not found: %s; did you mean %s?", repoName, near)
+	}
 	return db.Repository{}, fmt.Errorf("repository not found: %s; call get_overview without arguments for the names", repoName)
 }
 
@@ -81,9 +88,40 @@ func (s *Server) findDocument(ctx context.Context, repo db.Repository, path stri
 	}
 	doc, err := s.queries.GetDocumentByPath(ctx, db.GetDocumentByPathParams{RepoID: repo.ID, Path: filepath.Clean(path)})
 	if errors.Is(err, sql.ErrNoRows) {
-		return doc, fmt.Errorf("file not found: %s in %s", path, repo.Name)
+		message := fmt.Sprintf("file not found: %s in %s", path, repo.Name)
+		if near := s.similarPaths(ctx, repo.ID, path); len(near) > 0 {
+			message += "; did you mean " + strings.Join(near, " or ") + "?"
+		}
+		return doc, errors.New(message)
 	}
 	return doc, err
+}
+
+const maxSimilarPaths = 3
+
+// similarPaths returns files with the same name in another directory, or the one
+// whose path differs by a few typing errors.
+func (s *Server) similarPaths(ctx context.Context, repoID int64, path string) []string {
+	docs, err := s.queries.ListDocuments(ctx, repoID)
+	if err != nil {
+		return nil
+	}
+	path = filepath.ToSlash(filepath.Clean(path))
+	var same []string
+	all := make([]string, len(docs))
+	for i, doc := range docs {
+		all[i] = doc.Path
+		if strings.EqualFold(filepath.Base(doc.Path), filepath.Base(path)) {
+			same = append(same, doc.Path)
+		}
+	}
+	if len(same) > 0 {
+		return same[:min(len(same), maxSimilarPaths)]
+	}
+	if near := search.Nearest(path, all); near != "" {
+		return []string{near}
+	}
+	return nil
 }
 
 // none explains an empty result, which may just mean nothing is indexed yet.
@@ -103,7 +141,8 @@ func (s *Server) handleSearchCode(ctx context.Context, params map[string]any) Ca
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
-	files, total, err := s.searcher.SearchFiles(ctx, query, max(intParam(params, "max_results", 5), 1), search.Filters{
+	limit := max(intParam(params, "max_results", 5), 1)
+	files, total, err := s.searcher.SearchFiles(ctx, query, limit, search.Filters{
 		RepoName:   repo.Name,
 		Language:   strParam(params, "language"),
 		PathPrefix: strParam(params, "path"),
@@ -121,6 +160,17 @@ func (s *Server) handleSearchCode(ctx context.Context, params map[string]any) Ca
 	}
 
 	var sb strings.Builder
+	if corrected := files[0].SearchedFor; corrected != "" {
+		// Notes may use words that no code has.
+		if notes == "" {
+			notes = s.writeNotes(ctx, repo.ID, corrected, docIDs, true)
+		}
+		fmt.Fprintf(&sb, "Some words of %q are in no indexed file. Searched for %q instead.\n", query, corrected)
+	} else if len(files) < limit {
+		if suggested := s.searcher.Suggest(ctx, query); suggested != "" {
+			fmt.Fprintf(&sb, "Did you mean %q? It is far more common.\n", suggested)
+		}
+	}
 	fmt.Fprintf(&sb, "Showing %d of %d files, best first:\n", len(files), total)
 	for _, f := range files {
 		partial := ""

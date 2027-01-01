@@ -126,11 +126,18 @@ func (s *Server) handleFindSymbol(ctx context.Context, params map[string]any) Ca
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
-	text, docIDs, err := s.describeSymbol(ctx, repo, name, strings.ToLower(strParam(params, "kind")), intParam(params, "max_results", 20))
+	kind, maxCalls := strings.ToLower(strParam(params, "kind")), intParam(params, "max_results", 20)
+	text, docIDs, err := s.describeSymbol(ctx, repo, name, kind, maxCalls)
 	if err != nil {
 		return s.errorContent(fmt.Sprintf("find symbol: %v", err))
 	}
 	notes := s.notes(ctx, repo.ID, name, docIDs...)
+	if text == "" {
+		text, err = s.describeNear(ctx, repo, name, kind, maxCalls)
+		if err != nil {
+			return s.errorContent(fmt.Sprintf("find symbol: %v", err))
+		}
+	}
 	if text == "" {
 		return s.none(ctx, fmt.Sprintf("No symbol, call or mention of %q found. Try search_code with other words.", name), notes)
 	}
@@ -210,6 +217,31 @@ func (s *Server) describeSymbol(ctx context.Context, repo db.Repository, name, k
 		docIDs = append(docIDs, p.docID)
 	}
 	return sb.String(), slices.Compact(docIDs), nil
+}
+
+// describeNear shows the symbol that a name without one probably stands for, or
+// lists several. It returns "" if there is none.
+func (s *Server) describeNear(ctx context.Context, repo db.Repository, name, kind string, maxCalls int) (string, error) {
+	var names []string
+	var sb strings.Builder
+	for _, near := range s.searcher.NearNames(ctx, name) {
+		defs, err := s.definitions(ctx, repo.ID, near, kind)
+		if err != nil {
+			return "", err
+		}
+		if len(defs) > 0 {
+			names = append(names, near)
+			fmt.Fprintf(&sb, "%s (%s) %s\n", near, defs[0].kind, defs[0])
+		}
+	}
+	if len(names) != 1 {
+		if len(names) > 0 {
+			return fmt.Sprintf("No symbol is named %q. Similar names, the closest first:\n%s", name, sb.String()), nil
+		}
+		return "", nil
+	}
+	text, _, err := s.describeSymbol(ctx, repo, names[0], kind, maxCalls)
+	return fmt.Sprintf("No symbol is named %q. Showing %s.\n%s", name, names[0], text), err
 }
 
 func distinctNames(places []place) []string {
