@@ -111,7 +111,7 @@ func eachPass(query string, inside func(words []string) (string, error), try fun
 	if inside != nil {
 		main := words
 		if len(main) == 0 {
-			main = usefulTerms(query)
+			main = MainWords(query)
 		}
 		match, err := inside(main)
 		if err != nil {

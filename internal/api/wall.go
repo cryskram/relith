@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/cryskram/relith/internal/git"
 	"github.com/cryskram/relith/internal/indexer"
+	"github.com/cryskram/relith/internal/search"
 )
 
 // The dashboard draws every line of code. From afar it needs only the shape of
@@ -302,37 +304,77 @@ func (h *handlers) changedFiles(ctx context.Context, since string, files *[][3]a
 
 const maxLineHits = 60000
 
-// lines finds every line that contains the text, in any case. It reads the
-// files, because the full-text index only knows how words begin.
+// lines finds every line that contains the text, in any case. If there is none,
+// it corrects misspelled words and finds the lines with any of the words, in files
+// that have them all. It reads the files, because the full-text index only knows
+// how words begin.
 func (h *handlers) lines(w http.ResponseWriter, r *http.Request) {
-	text := lower([]byte(r.URL.Query().Get("q")))
+	ctx := r.Context()
+	text := strings.ToLower(r.URL.Query().Get("q"))
 	if len(text) < 2 {
 		writeError(w, http.StatusBadRequest, "q must have at least two characters")
 		return
 	}
-	repos, files, err := h.indexedFiles(r.Context(), nil)
+	repos, files, err := h.indexedFiles(ctx, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "list files: "+err.Error())
 		return
 	}
-	found := make([][]int, len(files))
-	parallel(len(files), func(i int) {
-		if r.Context().Err() != nil {
+	words, instead := []string{text}, ""
+	total, hits := findLines(ctx, repos, files, words)
+	if total == 0 {
+		corrected, err := h.searcher.Correct(ctx, text)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "correct: "+err.Error())
 			return
 		}
-		if content, err := indexer.ReadFileContent(filepath.Join(repos[files[i].repo].Path, files[i].path), maxFileSize); err == nil {
-			found[i] = linesWith(lower([]byte(content)), text)
+		if corrected != text {
+			instead = corrected
 		}
+		if main := search.MainWords(corrected); instead != "" || len(main) > 1 {
+			words = main
+			total, hits = findLines(ctx, repos, files, words)
+		}
+	}
+	suggestion := ""
+	if instead == "" {
+		suggestion = h.searcher.Suggest(ctx, text)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total": total, "hits": hits, "words": words, "instead": instead, "suggestion": suggestion})
+}
+
+// findLines returns the lines with any of the words as file and line, counted
+// from 0, in files that contain all of them.
+func findLines(ctx context.Context, repos []indexedRepo, files []indexedFile, words []string) (total int, hits [][2]int64) {
+	found := make([][]int, len(files))
+	parallel(len(files), func(i int) {
+		if ctx.Err() != nil {
+			return
+		}
+		raw, err := indexer.ReadFileContent(filepath.Join(repos[files[i].repo].Path, files[i].path), maxFileSize)
+		if err != nil {
+			return
+		}
+		content := lower([]byte(raw))
+		var all []int
+		for _, word := range words {
+			lines := linesWith(content, []byte(word))
+			if len(lines) == 0 {
+				return
+			}
+			all = append(all, lines...)
+		}
+		slices.Sort(all)
+		found[i] = slices.Compact(all)
 	})
-	total := 0
-	hits := [][2]int64{} // file and line, counted from 0
+	hits = [][2]int64{}
 	for i, lines := range found {
 		total += len(lines)
 		for _, line := range lines[:min(len(lines), maxLineHits-len(hits))] {
 			hits = append(hits, [2]int64{files[i].id, int64(line)})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": total, "hits": hits})
+	return total, hits
 }
 
 // lower changes A to Z in place. Other letters keep their case: bytes.ToLower

@@ -101,7 +101,7 @@ func (s *Searcher) eachPass(ctx context.Context, query string, try func(Pass) (e
 	if !isPlainQuery(query) {
 		return EachPass(query, try)
 	}
-	corrected, err := s.correct(ctx, query)
+	corrected, err := s.Correct(ctx, query)
 	if err != nil {
 		return err
 	}
@@ -175,7 +175,7 @@ func (s *Searcher) read(ctx context.Context, p Pass, query string, args ...any) 
 	}
 	defer rows.Close()
 
-	terms := usefulTerms(p.Words)
+	terms := MainWords(p.Words)
 	for rows.Next() {
 		r := Result{Partial: p.Partial, SearchedFor: p.Query}
 		if err := rows.Scan(&r.DocumentID, &r.ChunkIndex, &r.Line, &r.Content, &r.Path, &r.Language, &r.RepoID, &r.RepoName, &r.Score, &total); err != nil {
@@ -254,7 +254,7 @@ func (s *Searcher) addMoreLines(ctx context.Context, p Pass, files []FileResult,
 		return fmt.Errorf("search query: %w", err)
 	}
 	defer rows.Close()
-	terms := usefulTerms(p.Words)
+	terms := MainWords(p.Words)
 	for rows.Next() {
 		var doc, chunk int64
 		var line int
@@ -282,8 +282,8 @@ func excerptTerms(query string) []string {
 	})
 }
 
-// usefulTerms leaves out filler words, unless there are no others.
-func usefulTerms(query string) []string {
+// MainWords leaves out filler words, unless there are no others.
+func MainWords(query string) []string {
 	terms := excerptTerms(query)
 	useful := slices.DeleteFunc(slices.Clone(terms), func(term string) bool { return fillerWords[term] })
 	if len(useful) == 0 {

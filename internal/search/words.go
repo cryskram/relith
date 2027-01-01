@@ -258,9 +258,9 @@ func (s *Searcher) occurs(ctx context.Context, word string, limit int) (n int, e
 	return n, err
 }
 
-// correct replaces the words of a plain query that are nowhere in the index by
+// Correct replaces the words of a plain query that are nowhere in the index by
 // what was probably meant.
-func (s *Searcher) correct(ctx context.Context, query string) (corrected string, err error) {
+func (s *Searcher) Correct(ctx context.Context, query string) (corrected string, err error) {
 	corrected = respell(query, func(word string) string {
 		n, failed := s.occurs(ctx, word, 1)
 		if failed != nil || n > 0 {
