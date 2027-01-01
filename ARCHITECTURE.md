@@ -64,6 +64,8 @@ Extraction is heuristic outside Go. Unusual formatting can hide a symbol from `f
 
 Every name followed by `(` is stored as a call, once per line, unless it is a language keyword or declared on that line. Calls to everyday names such as `New` or `close` are therefore found by `find_symbol`, but do not link files. A function passed as a value is not a call; `find_symbol` finds it in the full-text index and lists it as a text match. It names the function around each place: the closest symbol above it in the same piece of code or, in Python, the closest whose indented body reaches it.
 
+`find_symbol` also works out, while answering, what a change may reach. It follows calls backwards for up to three steps, but only between files that the graph links, since names alone would mix up everything called `run`. It names endpoints on the way that other repositories call. Calls through an interface lead to everything with that name. For 400 functions of sqlc whose name is unique in the project, compared with the Go type checker and counting those calls as right, 97 % of the callers listed this way are right and 78 % are found; of the functions a function calls, 96 % and 98 %. Names that several functions share do worse. Types that extend, implement or embed a type are recognised on the line that says so, so Go types that satisfy an interface without naming it are missing.
+
 ### Graph
 
 Edges connect files:
@@ -83,7 +85,11 @@ The table `connections` holds what a file offers to other repositories and what 
 
 ## Search
 
-Plain words are matched as prefixes. Code containing every word comes first. If that does not fill the limit, code that lacks only filler words such as `how` or `the` follows, then code containing some of the other words, marked `partial`. These passes use at most the four longest words, because ranking takes longer with every common word. Uppercase `AND`, `OR`, `NOT` and `NEAR`, quoted phrases and `word*` use FTS5 syntax, and `fts:` passes a query through unchanged; such queries never return partial matches. Results are ranked by BM25, with a boost for files whose path contains the query. Excerpts start just above the lines with most of the words and carry their line number. The MCP tool returns each file once, with its best excerpt, the other matching lines and the number of files found. Notes are searched by the same rules.
+Plain words are matched as prefixes. Code containing every word comes first. If that does not fill the limit, code that lacks only filler words such as `how` or `the` follows, then code containing some of the other words, marked `partial`. Before the last step, words are also looked for in the middle of names, because the full-text index knows `getUserName` as one word. These passes use at most the four longest words, because ranking takes longer with every common word. Uppercase `AND`, `OR`, `NOT` and `NEAR`, quoted phrases and `word*` use FTS5 syntax, and `fts:` passes a query through unchanged; such queries never return partial matches. Results are ranked by BM25, with a boost for files whose path contains the query. Excerpts start just above the lines with most of the words and carry their line number. The MCP tool returns each file once, with its best excerpt, the other matching lines and the number of files found. Notes are searched by the same rules, and again with the corrected words if there are none.
+
+A word that no indexed code has is replaced by the closest one in a dictionary, and the answer says so. The dictionary holds the words in names, paths, Markdown and YAML files. It is read into memory when it is first needed, which takes under a second for 2.5 million lines, and again after ten minutes. The first letter has to be right. Words of four letters may have one error, of ten letters two, of sixteen three, and swapping two letters counts as one. A word that does occur, but ten times less often than a similar one, stays and leads to a suggestion, or to another search if nothing was found with it.
+
+Measured with 484 words from code comments, each with a random typing error: 388 became the word they had been, 6 another one and 5 stayed. The other 85 were left alone because something in the index begins like them or has the same stem. The price is that correct words which no indexed code has may be replaced too: of 80 such technical terms, 7 were cut in two (`spinlock` to `spin lock`) and 7 became another word (`turing` to `turning`). Synonyms are not known: a search for `login` does not find `authenticate`.
 
 ## Notes
 
@@ -111,7 +117,7 @@ A change is indexed once nothing else has changed for a second, or after three s
 
 ### Dashboard
 
-The page ([`web/`](internal/api/web)) shows all files as columns of text on one wall. `layout.js` decides where files go, `painter.js` draws them with WebGL, `themes.js` holds the colours, and `app.js` does the rest. From afar a file is drawn from its *ink*, one byte for two lines by a sixteenth of the width, which the server computes and keeps in memory; close up, the page loads the text itself. Colours show the time of the last commit that changed a file, or of its last edit if that is not committed. The page asks for changes every second and a half and gets them from the database, so it also shows what `relithmcp` or `relith index` have indexed.
+The page ([`web/`](internal/api/web)) shows every file as a tile. `layout.js` decides where files go: on the wall, or in the list of repositories that arcs connect. `painter.js` draws them with WebGL and flies them from one place to another, `themes.js` holds the colours, and `app.js` does the rest. From afar a file is drawn from its *ink*, one byte for two lines by a sixteenth of the width, which the server computes and keeps in memory; close up, the page loads the text itself. Colours show the time of the last commit that changed a file, or of its last edit if that is not committed. The page asks for changes every second and a half and gets them from the database, so it also shows what `relithmcp` or `relith index` have indexed.
 
 The API has no authentication. It listens on loopback by default, rejects cross-origin writes, and rejects `Host` names other than loopback ones so that websites cannot reach it. Setting `daemon.tcp_host` to another address exposes indexed source code to that network.
 
@@ -128,10 +134,10 @@ The API has no authentication. It listens on loopback by default, rejects cross-
 | `GET /v1/overview` | Repositories with files and bytes per language |
 | `GET /v1/wall?files=` | All files, or those with these ids, with their ink and the times they changed. Binary, see [`wall.go`](internal/api/wall.go) |
 | `GET /v1/changes?since=` | Files indexed since the `time` of an earlier answer |
-| `GET /v1/lines?q=` | Every line that contains a text, as file id and line |
+| `GET /v1/lines?q=` | Every line that contains a text, as file id and line; without any, the lines with one of its words, after corrections |
 | `GET /v1/connections` | Links between repositories |
 | `GET /v1/repos/{id}/hubs` | Most connected files |
-| `GET /v1/repos/{id}/links?path=` | Files a file uses, and files that use it |
+| `GET /v1/repos/{id}/links?path=` | Files a file uses, files that use it, and files that often changed in the same commits |
 | `GET /v1/repos/{id}/content?path=` | File contents |
 
 ## MCP

@@ -46,11 +46,12 @@ Instead of every AI tool building its own isolated context, Relith is a **shared
 - **Links between repositories** - an HTTP endpoint is linked to the code in other repositories that calls it, and a package to the repositories that depend on it
 - **Small answers** - results carry line numbers and `get_file_content` reads line ranges, so agents fetch the part they need instead of whole files
 - **Git-aware context** - ask *when / why / who*: recent commits, per-file history (follows renames), the commits behind any range of lines, and full patches between any two refs
-- **One question, one answer** - a function comes with its source, every caller by name, and the places that pass it as a value
+- **One question, one answer** - a function comes with its source, what it calls, every caller by name, what those are called by in turn, and the places that pass it as a value; a type with everything that extends it
+- **Forgives typing errors** - a word with missing, doubled or swapped letters still finds the code, and the answer says what was searched instead. `order total` finds `calculateOrderTotal`, and `OrderTotalCalculate` shows it too
 - **Knowledge graph** - import edges for Go/JS/TS/Python/Rust/Java/Kotlin/C#/PHP, and calls between files. For Go, Java, JavaScript and TypeScript a call only counts if the file can reach its target; [compared with their compilers](docs/benchmarks.md#accuracy-of-links) 8 to 17 % of these links are wrong
 - **Shared project notes** - save repo-scoped decisions, conventions, gotchas, and facts with author/source/path provenance; relevant notes appear in other answers unasked and say when their file has changed since. In Claude Code, hooks show them and ask for new ones
 - **Symbol & reference extraction** - language-specific chunkers and heuristics across supported languages; exact semantic resolution varies by language
-- **Dashboard** - all your code on one wall: every line of every file, coloured by when it last changed or by language. Zoom in until you can read it, type to light up every line that says something, drag through time to see it grow, and watch files glow as you or an agent edit them. No scripts or fonts from other sites
+- **Dashboard** - every file of every repository as a tile on one wall, coloured by when it last changed or by language. Point at a tile to see its code and what it is linked to, zoom in until you can read it, search every line, drag through time to see it all grow, and watch files glow as you or an agent edit them. A second view draws an arc for each pair of repositories that use each other. No scripts or fonts from other sites
 - **Multi-repo** - index unlimited repos, search across all at once
 - **File watcher** - the daemon re-indexes files about a second after they change, whoever changes them, and catches up on changes made while it was not running
 - **Terminal UI** - Bubble Tea progress bars, spinners, and a server dashboard
@@ -136,9 +137,9 @@ Nine tools, one for each thing an assistant can start from:
 | Tool | Question it answers |
 |------|---------------------|
 | `search_code` | Where is X? How does X work? What did earlier agents note about it? |
-| `find_symbol` | What is this function, who calls it, also from other repositories, and where else is it used? |
+| `find_symbol` | What is this function or type, what does it call, and what may a change to it reach, also in other repositories? |
 | `get_file_content` | What do these lines say? |
-| `get_file_outline` | What is in this file, what does it use, and what uses it? |
+| `get_file_outline` | What is in this file, what does it use, what uses it, and what usually changes with it? |
 | `get_overview` | Which repositories are there, how is one laid out, and which others is it connected to? |
 | `get_history` | When, why and by whom was this repository, file or line changed? |
 | `get_diff` | What did a commit or branch change? |
