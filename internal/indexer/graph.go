@@ -149,12 +149,17 @@ const genericNames = `
   'require', 'return', 'select', 'sprintf', 'test', 'type', 'var'`
 
 // possible drops links that a language rules out: a file can only call what is in
-// its own package or what it imports. Within a Java package nothing is imported, but
+// the same language, or one that it is mixed with, and in its own package or what
+// it imports. Within a Java package nothing is imported, but
 // the class is named. In JavaScript and TypeScript that may be
 // through an index file that exports it again, and files without imports may be
 // plain scripts, which share all names. An import edge of a Go file leads to one
 // file that stands for the whole package.
-const possible = `CASE s.language
+const possible = `(s.language IS t.language
+    OR s.language IN ('JavaScript', 'TypeScript', 'Vue', 'Svelte', 'Astro') AND t.language IN ('JavaScript', 'TypeScript', 'Vue', 'Svelte', 'Astro')
+    OR s.language IN ('Java', 'Kotlin', 'Scala', 'Groovy') AND t.language IN ('Java', 'Kotlin', 'Scala', 'Groovy')
+    OR s.language IN ('C', 'C++') AND t.language IN ('C', 'C++'))
+  AND CASE s.language
   WHEN 'Go' THEN s.dir = t.dir OR EXISTS (SELECT 1 FROM imported i JOIN files f ON f.id = i.target WHERE i.source = s.id AND f.dir = t.dir)
   WHEN 'Java' THEN EXISTS (SELECT 1 FROM imported i WHERE i.source = s.id AND i.target = t.id)
     OR (s.dir = t.dir AND EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id = s.id
