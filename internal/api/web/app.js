@@ -1,4 +1,4 @@
-import { arrange, CELLS, CHARS, COLUMN, fileAt, HEAD, pieces, position } from './layout.js'
+import { arrange, arrangeLinks, CELLS, CHARS, COLUMN, fileAt, fit, GUTTER, HEAD, position, rowPlace, WIDTH } from './layout.js'
 import { createPainter } from './painter.js'
 import { languageColour, rgb, THEMES } from './themes.js'
 
@@ -9,7 +9,7 @@ const FLASH = 9000  // milliseconds a changed file glows
 
 const $ = id => document.getElementById(id)
 const calm = matchMedia('(prefers-reduced-motion: reduce)')
-const narrow = matchMedia('(max-width: 800px)')
+const narrow = matchMedia('(max-width: 1000px)')
 const number = new Intl.NumberFormat('en')
 const count = (n, noun, plural = noun + 's') => `${number.format(n)} ${n === 1 ? noun : plural}`
 
@@ -49,9 +49,8 @@ function ago(seconds) {
 let repos = []
 let files = []            // in the order of the wall; file.number is the position
 let byID = new Map()
-let parts = []            // the pieces of all files
-let world = { width: 1, height: 1, columns: 1, band: 1 }
 let connections = new Map() // file id to line to [{ to, line, name, uses }]
+let pairs = []            // linked repositories: { from, to, names, count }
 let changedAt = ''        // time of the last answer about changes
 
 async function fetchWall(ids) {
@@ -72,6 +71,7 @@ async function fetchWall(ids) {
 async function loadWall() {
   const known = byID
   const first = !known.size
+  const places = new Map(files.map(file => [`${file.repo.id} ${file.path}`, placeNow(file)]))
   const fresh = await fetchWall()
   remember()
   repos = fresh.repos.map(repo => ({ ...repo, files: [] }))
@@ -90,43 +90,81 @@ async function loadWall() {
   hits = hits.map(kept).filter(hit => hit.file)
   found = new Set(hits.map(hit => hit.file))
   if (marked) marked = byID.has(marked.file.id) ? kept(marked) : null
-  build(first || isHome())
-  countWeeks()
   connections = new Map()
+  const linked = new Map()
   for (const [from, fromLine, to, toLine, name] of await getJSON('/v1/connections')) {
     connect(from, fromLine, { to, line: toLine, name, uses: true })
     connect(to, toLine, { to: from, line: fromLine, name, uses: false })
+    const [a, b] = [byID.get(from)?.repo, byID.get(to)?.repo]
+    if (!a || !b) continue
+    const key = `${a.id} ${b.id}`
+    if (!linked.has(key)) linked.set(key, { from: a, to: b, names: new Map() })
+    const { names } = linked.get(key)
+    if (!names.has(name)) names.set(name, { name, from: byID.get(from), fromLine, to: byID.get(to), toLine })
   }
+  pairs = [...linked.values()].map(pair => ({ ...pair, count: pair.names.size })).sort((a, b) => b.count - a.count)
+  build(first || isHome(), file => places.get(`${file.repo.id} ${file.path}`))
+  countWeeks()
 }
 
-let shape = 1 // width by height that the wall is arranged for
+let rows = {} // where the list of repositories and its arcs are
 
 // build arranges the wall. What was in the middle of the picture stays there.
-function build(home) {
-  const { file, line } = home ? {} : middle
-  shape = Math.max(.4, width / Math.max(1, height))
-  world = arrange(repos, shape)
-  parts = files.flatMap(pieces)
-  painter.build(files, parts, world)
+function build(home, before) {
+  arrange(repos, width, height)
+  rows = arrangeLinks(repos, pairs, width, height)
+  built = [width, height]
+  painter.build(files)
+  move(before && !calm.matches ? file => before(file) || [file.x + file.w / 2, file.y + file.h / 2, 0, 0] : null)
   drawNames()
   statesOld = true
   if (home) camera = everything()
-  const same = file && byID.get(file.id)
-  if (same) {
-    const [x, y] = position(same, line)
-    camera = { ...camera, x: x + middle.dx, y: y + middle.dy }
+  const same = middle.file && byID.get(middle.file.id)
+  if (!home && same) {
+    camera = { ...camera, x: same.x + middle.dx * same.w, y: same.y + middle.dy * same.h }
     flight = null
   }
 }
 
-// remember notes which line is in the middle, before files get new places.
+/* Two views of the same files: the wall, and the list of repositories with the
+   links between them. Files fly from one to the other. */
+
+let view = 'wall'
+let built = [1, 1]
+let moving = null  // when files began to fly
+let moved = 1      // how far they are, from 0 to 1
+let cameFrom = null
+const MOVE = 1100  // milliseconds
+const placeIn = (name, file) => (name === 'wall' ? [file.x, file.y, file.w, file.h] : rowPlace(file))
+const placeNow = file => {
+  const goal = placeIn(view, file)
+  if (moved === 1 || !cameFrom) return goal
+  const start = cameFrom(file)
+  return goal.map((v, i) => start[i] + (v - start[i]) * moved)
+}
+
+function move(startOf) {
+  cameFrom = startOf
+  painter.move(files, file => placeIn(view, file), startOf)
+  moving = startOf ? performance.now() : null
+  moved = startOf ? 0 : 1
+}
+
+function setView(name) {
+  for (const button of $('views').children) button.setAttribute('aria-pressed', button.dataset.view === name)
+  if (name === view) return
+  const before = new Map(files.map(file => [file, placeNow(file)]))
+  view = name
+  focus(null)
+  move(calm.matches ? null : file => before.get(file))
+  wake()
+}
+
+// remember notes which file is in the middle, before files get new places.
 let middle = {}
 function remember() {
-  const { file, line = 0 } = fileAt(repos, camera.x, camera.y, world.band)
-  middle = {}
-  if (!file) return
-  const [x, y] = position(file, line)
-  middle = { file, line, dx: camera.x - x, dy: camera.y - y }
+  const { file } = view === 'wall' ? fileAt(repos, camera.x, camera.y) : {}
+  middle = file ? { file, dx: (camera.x - file.x) / file.w, dy: (camera.y - file.y) / file.h } : {}
 }
 
 function connect(id, line, link) {
@@ -142,13 +180,13 @@ async function refresh(ids) {
   const changed = []
   for (const { id, lines, times, hash, ink } of fresh) {
     const file = byID.get(id)
-    if (lines + HEAD > file.room) return false
+    if (lines > file.room) return false
     Object.assign(file, { lines, times, hash, ink: ink.slice(), flash: performance.now() })
+    fit(file)
     texts.delete(file)
     changed.push(file)
   }
-  parts = files.flatMap(pieces)
-  painter.redraw(changed, parts)
+  painter.redraw(files, changed)
   countWeeks()
   return true
 }
@@ -181,15 +219,12 @@ async function watch() {
 const say = (...content) => $('message').replaceChildren(...content.flat())
 const empty = () => ['Nothing is indexed yet. Add a repository in a terminal, and it appears here.', h('code', {}, 'relith repo add ~/path/to/repository')]
 
-// announce shows a file that has just changed, and goes there when following.
+// announce tells of a file that has just changed, and goes there when following.
 function announce(changed) {
   const file = changed[0]
   wake()
   if (!file) return
-  $('latest').hidden = false
-  // The text runs from right to left so that the start of a long path is cut.
-  $('latest').replaceChildren(h('bdi', {}, `${file.repo.name}/${file.path} changed`))
-  $('latest').onclick = () => go({ repo: file.repo.id, file: file.path })
+  render(false)
   if (following) go({ repo: file.repo.id, file: file.path })
 }
 
@@ -208,6 +243,8 @@ function setTheme(name) {
   for (const button of $('themes').children) button.setAttribute('aria-pressed', button.title === name)
   painter.setTheme(theme)
   try { localStorage.setItem('theme', name) } catch { /* storage may be off */ }
+  shown = ''
+  if (repos.length) render(false)
   drawWeeks()
   wake()
 }
@@ -232,14 +269,16 @@ function lastChange(file) {
   return file.times[low]
 }
 
-const newness = (age, span) => (1 + Math.max(0, age) / span) ** -.62
+// newness is 1 for what has just changed and 0 for what is a year old. Every step
+// of the colours covers about four times as long as the one before.
+const newness = (age, span = 1) => Math.max(0, 1 - Math.log1p(Math.max(0, age) / DAY / span) / Math.log1p(365))
 
 function stateOf(file) {
   const changed = lastChange(file)
   if (changed === undefined) return [0, 0, 0, 0]
   const age = (now ?? present()) - changed
   const flash = replaying ? Math.max(0, 1 - age / (9 * DAY)) * .7 : file.flash ? Math.max(0, 1 - (performance.now() - file.flash) / FLASH) : 0
-  return [newness(age, (replaying ? 26 : 16) * DAY), 1, flash, found.has(file) ? 1 : 0]
+  return [newness(age, replaying ? 4 : 1), 1, flash, (focused ? focused.lit.has(file) : found.has(file)) ? 1 : 0]
 }
 
 function countWeeks() {
@@ -268,15 +307,26 @@ function drawWeeks() {
   weeks.forEach((n, i) => {
     const at = (i + .5) / weeks.length
     const tallness = 1 + Math.sqrt(n / most) * 36
-    c.fillStyle = at <= shown ? ageColour(.12 + newness((shown - at) * span, 60 * DAY)) : theme.raised
-    c.fillRect(24 + i * step, 44 - tallness, Math.max(1, step - 1.2), tallness)
+    c.fillStyle = at <= shown ? ageColour(newness((shown - at) * span)) : theme.raised
+    c.fillRect(24 + i * step, 50 - tallness, Math.max(1, step - 1.2), tallness)
   })
   const x = 24 + shown * (w - 48)
   c.fillStyle = theme.ink
-  c.fillRect(x - 1, 2, 2, 44)
+  c.fillRect(x - 1, 8, 2, 44)
+  c.font = '400 12px "Martian Mono"'
+  c.fontStretch = 'condensed'
+  c.fillStyle = theme.dim
+  const day = new Date(oldest * 1000)
+  const months = span / 30.4 / DAY
+  const every = [1, 2, 3, 6, 12].find(n => months / n * 76 < w) || 12
+  for (let month = new Date(day.getFullYear(), day.getMonth() + 1, 1); month / 1000 < present(); month.setMonth(month.getMonth() + 1)) {
+    if (month.getMonth() % every || (present() - month / 1000) / span * (w - 48) < 90 || (month / 1000 - oldest) / span * (w - 48) < 50) continue
+    const text = month.toLocaleDateString('en', month.getMonth() ? { month: 'short' } : { year: 'numeric' })
+    c.fillText(text, 24 + (month / 1000 - oldest) / span * (w - 48), 68)
+  }
   $('time').value = shown * 1000
   $('date').textContent = now === null ? 'Now' : new Date(now * 1000).toLocaleDateString('en', { day: 'numeric', month: 'long', year: 'numeric' })
-  $('date').style.transform = `translateX(${Math.min(w - 24 - $('date').offsetWidth, Math.max(90, x - $('date').offsetWidth / 2))}px)`
+  $('date').style.transform = `translateX(${Math.min(w - 20 - $('date').offsetWidth, Math.max(90, x - $('date').offsetWidth / 2))}px)`
 }
 
 function setTime(share) {
@@ -303,15 +353,11 @@ let height = 1
 let density = 1
 let camera = { x: 0, y: 0, zoom: 1 } // the middle of the picture and pixels per line
 let flight = null
-const covered = () => ($('panel').hidden || narrow.matches ? 0 : $('panel').offsetWidth)
 
-// showing returns the camera that shows a rectangle of the wall beside the panel.
-function showing(x, y, w, h, most = 40) {
-  const zoom = Math.min(most, Math.max(.0001, (width - covered() - 48) / w), (height - 24) / h)
-  return { x: x + w / 2 + covered() / 2 / zoom, y: y + h / 2, zoom }
-}
-const everything = () => showing(0, 0, world.width, world.height)
-const isHome = () => Math.abs(camera.zoom / everything().zoom - 1) < .03
+// showing returns the camera that shows a rectangle of the wall.
+const showing = (x, y, w, h, most = 40) => ({ x: x + w / 2, y: y + h / 2, zoom: Math.min(most, width / w, height / h) })
+const everything = () => showing(0, 0, width, height)
+const isHome = () => Math.abs(camera.zoom - 1) < .03
 const screen = (x, y) => [(x - camera.x) * camera.zoom + width / 2, (y - camera.y) * camera.zoom + height / 2]
 const point = (x, y) => [camera.x + (x - width / 2) / camera.zoom, camera.y + (y - height / 2) / camera.zoom]
 
@@ -355,8 +401,11 @@ function flyTo(goal) {
 }
 
 function zoomBy(factor, x = width / 2, y = height / 2) {
+  if (view === 'links') return
   const [wx, wy] = point(x, y)
-  const zoom = Math.max(everything().zoom * .8, Math.min(34, camera.zoom * factor))
+  const { repo, file } = fileAt(repos, wx, wy)
+  const most = 34 / (file?.scale ?? repo?.most ?? 1) // pixels per line
+  const zoom = Math.max(.8, Math.min(Math.max(most, camera.zoom), camera.zoom * factor))
   camera = { x: wx - (x - width / 2) / zoom, y: wy - (y - height / 2) / zoom, zoom }
   flight = null
   wake()
@@ -367,14 +416,14 @@ let marked = null // { file, line }, the line someone went to, counted from 1
 function showLine(file, line) {
   line = Math.min(line, file.lines) // only the beginning of a very long file is on the wall
   marked = { file, line }
-  const [x, y] = position(file, line ? HEAD + line - 1 : HEAD + Math.min(file.lines, 18))
-  const zoom = Math.min(21, (width - covered()) / COLUMN * (narrow.matches ? .97 : .7))
-  flyTo({ x: x + COLUMN / 2 + covered() / 2 / zoom, y, zoom })
+  const size = Math.min(19, width / COLUMN * (narrow.matches ? .97 : .8)) // pixels per line
+  const rows = height / size
+  const [x, y] = position(file, line ? line - 1 : Math.min(file.lines, Math.floor(rows / 2) - HEAD))
+  flyTo({ x: x + COLUMN / 2 * file.scale, y, zoom: size / file.scale })
 }
 function showRepo(repo) {
-  const goal = showing(repo.column * COLUMN, repo.y - world.band, repo.columns * COLUMN, repo.height + world.band, 14)
-  const half = (height / 2 - 12) / goal.zoom
-  if (world.height > 2 * half) goal.y = Math.max(half, Math.min(world.height - half, goal.y)) // no empty space around the wall
+  const goal = showing(repo.x, repo.y, repo.w, repo.h)
+  goal.zoom *= .96
   flyTo(goal)
 }
 
@@ -384,9 +433,9 @@ let painter
 let frame = 0
 let statesOld = true
 let statesAt = 0
-let searching = 0
+let dimmed = 0
 const ink = $('text').getContext('2d')
-const setFont = (weight, px) => { ink.font = `${weight} ${px}px "Martian Mono"`; ink.fontStretch = 'condensed' }
+const setFont = (weight, px, stretch = 'condensed') => { ink.font = `${weight} ${px}px "Martian Mono"`; ink.fontStretch = stretch }
 
 function wake() {
   if (!frame) frame = requestAnimationFrame(draw)
@@ -404,61 +453,237 @@ function draw(time) {
     flight.step(t)
     if (t === 1) flight = null
   }
-  const goal = query.length > 1 ? 1 : 0
-  searching = Math.abs(goal - searching) < .01 || calm.matches ? goal : searching + (goal - searching) * .15
+  if (moving) {
+    const t = Math.min(1, Math.max(0, (time - moving) / MOVE))
+    moved = t < .5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2
+    if (t === 1) moving = null
+  }
+  const goal = focused?.repos || query.length > 1 ? 1 : focused ? .4 : 0
+  dimmed = Math.abs(goal - dimmed) < .01 || calm.matches ? goal : dimmed + (goal - dimmed) * .18
   const flashing = files.some(file => file.flash && time - file.flash < FLASH + 200)
   if (statesOld || (flashing && time - statesAt > 60)) {
     painter.setStates(files, stateOf)
+    for (const repo of repos) repo.unborn = now !== null && repo.files.every(file => lastChange(file) === undefined)
     statesOld = false
     statesAt = time
   }
-  const reading = Math.max(0, Math.min(1, (camera.zoom - 5) / (READING - 5)))
-  painter.draw(camera, width, height, searching, reading)
+  painter.draw(camera, width, height, moved, dimmed)
   ink.setTransform(density, 0, 0, density, 0, 0)
   ink.clearRect(0, 0, width, height)
   tags = []
-  if (reading) drawText(reading)
-  if (hits.length && reading < 1) drawHits(1 - reading)
+  if (view === 'links') drawArcs(moved)
+  else if (!moving) drawWall()
   placeNames()
-  if (replaying || flight || flashing || searching !== goal) wake()
+  if (replaying || flight || moving || flashing || dimmed !== goal) wake()
 }
 
-// placeNames writes the names of repositories above them, cut at the next one.
-function placeNames() {
+function drawWall() {
+  const [left, top] = point(0, 0)
+  const [right, bottom] = point(width, height)
+  for (const file of files) {
+    if (file.x > right || file.y > bottom || file.x + file.w < left || file.y + file.h < top || lastChange(file) === undefined) continue
+    const line = file.scale * camera.zoom // pixels
+    const reading = Math.max(0, Math.min(1, (line - 5) / (READING - 5)))
+    if (reading) drawText(file, line, reading)
+    else if (file.w * camera.zoom > 120 && file.h * camera.zoom > 50) label(file.path.split('/').at(-1), ...screen(file.x, file.y), file.w * camera.zoom, 600)
+  }
+  if (hits.length) drawHits()
+  drawFolders()
+  if (focused) drawCurves()
+}
+
+// label writes a name on the wall, on a patch of paper. It returns whether there
+// was room.
+function label(text, x, y, room, weight = 400) {
+  setFont(weight, 11)
+  const w = ink.measureText(text).width + 8
+  if (w > room - 4) return false
+  ink.fillStyle = theme.paper
+  ink.globalAlpha = .82
+  ink.fillRect(x + 1, y + 1, w, 16)
+  ink.globalAlpha = 1
+  ink.fillStyle = theme.ink
+  ink.fillText(text, x + 5, y + 12.5)
+  return true
+}
+
+// drawFolders names the folders that are large enough and not yet readable.
+function drawFolders() {
+  const taken = []
   for (const repo of repos) {
-    const [x, y] = screen(repo.column * COLUMN, repo.y)
-    const room = (repo.columns + 2.5) * COLUMN * camera.zoom
-    const most = Math.min(world.band * camera.zoom * .72, 72)
-    const size = Math.max(Math.min(11, most), Math.min(most, room / (repo.name.length * .62)))
-    repo.label.hidden = size < 7 || room < 24 || x + room < 0 || x > width || y < 0 || y - size > height
+    if (!repo.folders || repo.unborn || (repo.most / 1.5) * camera.zoom > 3) continue
+    for (const { name, x: fx, y: fy, w, h } of repo.folders) {
+      const [room, tall] = [w * camera.zoom, h * camera.zoom]
+      if (room < 56 || tall < 34) continue
+      const [x, y] = screen(fx, fy)
+      if (x > width || y > height || x + room < 0 || y + tall < 0) continue
+      if (taken.some(([tx, ty]) => Math.abs(tx - x) < 60 && Math.abs(ty - y) < 17)) continue
+      if (label(name, x, y, room)) taken.push([x, y])
+    }
+  }
+}
+
+// placeNames writes the names of repositories above them, or beside their row
+// in the list.
+function placeNames() {
+  const t = moving || view === 'links' ? (view === 'links' ? moved : 1 - moved) : 0
+  for (const repo of repos) {
+    if (!repo.label || !repo.row) continue
+    const [x, y] = screen(repo.x, repo.y)
+    const room = repo.w * camera.zoom
+    // Close up, a name stays in sight as long as its repository does.
+    const size = Math.min(repo.size * camera.zoom, 64)
+    const top = camera.zoom > 1.1 ? Math.max(y, Math.min(2, y + (repo.h - repo.size) * camera.zoom)) : y
+    const end = [x, top, size, room]
+    const rowRoom = rows.start - rows.block - 12
+    const rowSize = Math.min(repo.row.size, rowRoom / (repo.name.length * (repo.wide ? .8 : .56)))
+    const long = Math.min(rowRoom, repo.label.long * rowSize / 20)
+    const row = [rowRoom - long, repo.row.middle - rowSize * .62, rowSize, rowRoom]
+    const [lx, ly, s, most] = end.map((v, i) => v + (row[i] - v) * t)
+    repo.label.hidden = s < 5 || (!t && (x + room < 0 || x > width || y > height || y + repo.h * camera.zoom < 0))
     if (repo.label.hidden) continue
-    repo.label.style.maxWidth = `${room / size * 20}px`
-    repo.label.style.transform = `translate(${x}px, ${y - size * .25 - 20}px) scale(${size / 20})`
+    repo.label.style.maxWidth = `${most / s * 20}px`
+    repo.label.style.transform = `translate(${lx}px, ${ly}px) scale(${s / 20})`
+    repo.label.classList.toggle('away', Boolean(repo.unborn || (focused?.repos && !focused.repos.has(repo))))
   }
 }
 
 function drawNames() {
   for (const repo of repos) {
-    repo.label = h('button', { type: 'button', onclick: () => go({ repo: repo.id }) }, repo.name)
-    if (repo.status === 'failed') repo.label.classList.add('failed')
+    repo.label = h('button', {
+      type: 'button',
+      onclick: () => go({ repo: repo.id, view: view === 'links' ? view : '' }),
+      onpointerenter: () => focus(repo),
+      onpointerleave: () => focus(null),
+      onfocus: () => focus(repo),
+      onblur: () => focus(null),
+    }, repo.name)
+    repo.label.classList.toggle('wide', Boolean(repo.wide))
+    repo.label.classList.toggle('failed', repo.status === 'failed')
   }
-  repos.sort((a, b) => b.length - a.length)
-  $('names').replaceChildren(...repos.map(repo => repo.label))
+  repos.sort((a, b) => b.weight - a.weight)
+  $('names').replaceChildren(...repos.filter(repo => repo.files.length).map(repo => repo.label))
+  for (const { label } of repos) label.long = label.offsetWidth
 }
 
-function drawHits(strength) {
-  const w = Math.max(3, (COLUMN - 2.4) * camera.zoom)
-  const tall = Math.max(1.6, camera.zoom)
-  for (const halo of hits.length > 3000 ? [0] : [3, 0]) {
-    ink.globalAlpha = strength * searching * (halo ? .22 : 1)
+function drawHits() {
+  for (const halo of hits.length > 3000 ? [0] : [2.5, 0]) {
+    ink.globalAlpha = dimmed * (halo ? .25 : 1)
     ink.fillStyle = theme.accent
     for (const { file, line } of hits) {
-      if (line >= file.lines) continue
-      const [x, y] = screen(...position(file, HEAD + line))
-      if (x > -w && x < width && y > 0 && y < height) ink.fillRect(x - halo, y - halo, w + 2 * halo, tall + 2 * halo)
+      const size = file.scale * camera.zoom
+      if (line >= file.lines || size > READING) continue
+      const [x, y] = screen(...position(file, line))
+      if (x < -50 || x > width || y < 0 || y > height) continue
+      ink.fillRect(x - halo, y - halo, Math.max(3, WIDTH * size) + 2 * halo, Math.max(1.6, size) + 2 * halo)
     }
   }
   ink.globalAlpha = 1
+}
+
+/* Links. Pointing at a repository or a file shows what it is connected to. */
+
+let focused = null // { lit: files, repos, curves: [[file or repository, another]], pair }
+
+function focus(target, pair = null) {
+  if (!target && !pair && !focused) return
+  focused = null
+  if (pair) {
+    focused = { pair, repos: new Set([pair.from, pair.to]), curves: [] }
+  } else if (target?.files) {
+    const own = pairs.filter(p => p.from === target || p.to === target)
+    focused = { repo: target, repos: new Set([target, ...own.flatMap(p => [p.from, p.to])]), curves: own.slice(0, 40).map(p => [p.from, p.to, p.count]) }
+  }
+  if (focused) focused.lit = new Set([...focused.repos].flatMap(repo => repo.files))
+  statesOld = true
+  wake()
+}
+
+// focusFile lights up the files linked to one.
+async function focusFile(file) {
+  const links = await linksOf(file).catch(() => null)
+  if (!links || hovered?.file !== file) return
+  const byPath = new Map(file.repo.files.map(f => [f.path, f]))
+  const curves = [
+    ...links.uses.map(link => [file, byPath.get(link.path), 1]),
+    ...links.usedBy.map(link => [byPath.get(link.path), file, 1]),
+    ...crossLinks(file).map(link => (link.uses ? [file, byID.get(link.to), 3] : [byID.get(link.to), file, 3])),
+  ].filter(([from, to]) => from && to).slice(0, 120)
+  focused = { file, lit: new Set([file, ...curves.flatMap(([from, to]) => [from, to])]), curves }
+  statesOld = true
+  wake()
+}
+
+const linkCache = new Map()
+function linksOf(file) {
+  const key = `${file.id} ${file.hash}`
+  if (linkCache.size > 500) linkCache.clear()
+  if (!linkCache.has(key)) {
+    const asked = getJSON(`/v1/repos/${file.repo.id}/links?path=${encodeURIComponent(file.path)}`)
+    asked.catch(() => linkCache.delete(key))
+    linkCache.set(key, asked)
+  }
+  return linkCache.get(key)
+}
+const crossLinks = file => [...(connections.get(file.id)?.values() || [])].flat().filter(link => byID.has(link.to))
+
+// drawCurves connects tiles on the wall. A curve is brightest where it arrives:
+// at what is used.
+function drawCurves() {
+  const middle = item => screen(item.x + item.w / 2, item.y + item.h / 2)
+  for (const [from, to, n] of focused.curves) {
+    const [[x1, y1], [x2, y2]] = [middle(from), middle(to)]
+    const bend = Math.min(160, Math.hypot(x2 - x1, y2 - y1) * .35)
+    ink.beginPath()
+    ink.moveTo(x1, y1)
+    ink.bezierCurveTo(x1, Math.max(Math.min(y1, 4), y1 - bend), x2, Math.max(Math.min(y2, 4), y2 - bend), x2, y2)
+    stroke(ink.createLinearGradient(x1, y1, x2, y2), Math.min(7, .9 + Math.sqrt(n) * .35), 1)
+    ink.beginPath()
+    ink.arc(x2, y2, 3, 0, 7)
+    ink.fillStyle = theme.ink
+    ink.fill()
+  }
+}
+function stroke(gradient, thick, strength) {
+  gradient.addColorStop(0, theme.age[2])
+  gradient.addColorStop(.55, theme.age[3])
+  gradient.addColorStop(1, theme.ink)
+  ink.strokeStyle = gradient
+  ink.lineWidth = thick
+  ink.globalAlpha = strength
+  ink.stroke()
+  ink.globalAlpha = 1
+}
+
+const arcOf = ({ from, to }) => {
+  const [y1, y2] = [from.row.middle, to.row.middle]
+  return { x: rows.start + 7, y: (y1 + y2) / 2, rx: (Math.abs(y2 - y1) / rows.longest) ** .72 * (rows.right - rows.start - 14), ry: Math.abs(y2 - y1) / 2, y1, y2 }
+}
+function drawArcs(strength) {
+  const chosen = pair => (focused?.pair ? focused.pair === pair : focused?.repo ? pair.from === focused.repo || pair.to === focused.repo : null)
+  for (const front of [false, true]) {
+    for (const pair of pairs.toReversed()) {
+      const mine = chosen(pair)
+      if (Boolean(mine) !== front) continue
+      const { x, y, rx, ry, y1, y2 } = arcOf(pair)
+      ink.beginPath()
+      ink.ellipse(x, y, rx, ry, 0, -Math.PI / 2, Math.PI / 2)
+      stroke(ink.createLinearGradient(0, y1, 0, y2), .7 + Math.sqrt(pair.count) * .42, strength ** 3 * (mine === null ? .5 : mine ? 1 : .07))
+    }
+  }
+}
+
+// linkAt returns the row or the arc at a point of the list.
+function linkAt(x, y) {
+  if (x < rows.start + 4) return { repo: repos.find(({ row }) => row && y >= row.y && y < row.y + row.h) }
+  let best = 7
+  let pair
+  for (const p of pairs) {
+    const arc = arcOf(p)
+    const away = Math.abs(Math.hypot((x - arc.x) / arc.rx, (y - arc.y) / arc.ry) - 1) * Math.min(arc.rx, arc.ry)
+    if (away < best) { best = away; pair = p }
+  }
+  return { pair }
 }
 
 /* Text, once it is large enough to read */
@@ -476,21 +701,18 @@ function textOf(file) {
   get(`/v1/repos/${file.repo.id}/content?path=${encodeURIComponent(file.path)}`)
     .then(res => res.text(), () => 'This file cannot be read.')
     .then(text => { if (texts.has(file)) texts.set(file, text.split('\n').map(line => line.replaceAll('\t', '    ').replace('\r', ''))) })
-    .finally(() => { loading--; wake() })
+    .finally(() => { loading--; wake(); if (hovered?.file === file) showTip() })
   return null
 }
 
 const KEYWORD = /^(?:func|function|def|fn|class|interface|struct|type|enum|trait|impl|return|if|else|elif|for|while|switch|match|case|import|package|from|use|const|let|var|val|mut|public|private|protected|static|final|void|new|async|await|export|default|try|catch|except|finally|throw|throws|raise|nil|null|None|true|false|True|False|self|this|extends|implements|defer|go|range|chan|in|of|with|as|lambda|yield|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|TABLE|JOIN)$/
 const TOKEN = /(\/\/.*|#(?![0-9a-fA-F]{3,8}\b).*|\/\*.*|^\s*\*.*)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`[^`]*`?)|([A-Za-z_]\w*)|(\d[\w.]*)/g
 
-function drawText(strength) {
-  const line = camera.zoom
+// drawText writes the lines of a file that can be seen, each so many pixels tall.
+function drawText(file, line, strength) {
   const size = line / 1.5
-  const across = (COLUMN - 2.4) * line
+  const across = WIDTH * line
   const step = across / CHARS
-  const [left, top] = point(0, 0)
-  const [right, bottom] = point(width, height)
-  const wanted = query.toLowerCase()
   setFont(400, size)
   const squeeze = step / (ink.measureText('0').width || 1)
   ink.globalAlpha = strength
@@ -501,42 +723,49 @@ function drawText(strength) {
     ink.fillText(text, 0, 0)
     ink.setTransform(density, 0, 0, density, 0, 0)
   }
-  for (const { file, line: first, n, at: [px, py] } of parts) {
-    if (px > right || px + COLUMN < left || py > bottom || py + n < top || lastChange(file) === undefined) continue
-    const text = textOf(file)
-    const links = connections.get(file.id)
-    for (let k = Math.max(0, Math.floor(top - py)); k < Math.min(n, Math.ceil(bottom - py)); k++) {
-      const at = first + k - HEAD
-      const [x, y] = screen(px, py + k)
+  const [fx, fy] = screen(file.x, file.y)
+  const room = Math.floor(file.w * camera.zoom / step)
+  ink.fillStyle = theme.raised
+  ink.fillRect(fx, fy, file.w * camera.zoom - 2, line * 2.6)
+  setFont(700, size)
+  write(file.path.length > room - 4 ? '…' + file.path.slice(5 - room) : file.path, fx + 2 * step, fy + line * 1.7, theme.ink)
+  setFont(400, size)
+
+  const text = textOf(file)
+  const links = connections.get(file.id)
+  for (let first = 0; first < Math.max(1, file.lines); first += file.rows) {
+    const [px, py] = screen(...position(file, first))
+    if (px > width || px + COLUMN * line < 0) continue
+    const x = px + GUTTER * line
+    const last = Math.min(file.lines, first + file.rows, first + Math.ceil((height - py) / line))
+    for (let at = first + Math.max(0, Math.floor(-py / line)); at < last; at++) {
+      const y = py + (at - first) * line
       const base = y + size * 1.08
-      if (at === -2) {
-        ink.fillStyle = theme.ink
-        ink.fillRect(x, y, across, line * 1.1)
-        setFont(700, size)
-        write(file.path.length > CHARS - 2 ? '…' + file.path.slice(3 - CHARS) : file.path, x + step, base, theme.paper)
-        setFont(400, size)
-      }
-      if (at < 0 || !text || at >= text.length) continue
-      const full = text[at]
-      const shown = full.length > CHARS ? full.slice(0, CHARS - 1) + '…' : full
       if (marked?.file === file && marked.line === at + 1) {
         ink.fillStyle = theme.raised
-        ink.fillRect(x - step, y, across + 2 * step, line)
-      }
-      if (wanted.length > 1) {
-        const lower = shown.toLowerCase()
+        ink.fillRect(px, y, across + GUTTER * line, line)
         ink.fillStyle = theme.accent
-        for (let q = lower.indexOf(wanted); q >= 0; q = lower.indexOf(wanted, q + wanted.length)) {
+        ink.fillRect(px, y, Math.max(2, step * .3), line)
+      }
+      const digits = String(at + 1)
+      write(digits, x - (digits.length + 1.6) * step, base, theme.line)
+      if (!text || at >= text.length) continue
+      const full = text[at]
+      const shown = full.length > CHARS ? full.slice(0, CHARS - 1) + '…' : full
+      const lower = words.length ? shown.toLowerCase() : ''
+      for (const word of words) {
+        ink.fillStyle = theme.accent
+        for (let q = lower.indexOf(word); q >= 0; q = lower.indexOf(word, q + word.length)) {
           ink.globalAlpha = strength * .4
-          ink.fillRect(x + q * step, y, wanted.length * step, line)
+          ink.fillRect(x + q * step, y, word.length * step, line)
           ink.globalAlpha = strength
         }
       }
       let end = 0
       for (const match of shown.matchAll(TOKEN)) {
-        const [token, comment, string, word, digits] = match
+        const [token, comment, string, word, digit] = match
         if (match.index > end) write(shown.slice(end, match.index), x + end * step, base, theme.dim)
-        write(token, x + match.index * step, base, comment ? theme.dim : string ? theme.string : digits ? theme.number : KEYWORD.test(word) ? theme.keyword : theme.ink)
+        write(token, x + match.index * step, base, comment ? theme.dim : string ? theme.string : digit ? theme.number : KEYWORD.test(word) ? theme.keyword : theme.ink)
         end = match.index + token.length
       }
       if (end < shown.length) write(shown.slice(end), x + end * step, base, theme.dim)
@@ -568,23 +797,29 @@ function drawTags(links, right, y, base, line, step, write) {
 /* Search */
 
 let query = ''
+let words = []        // what was looked for, after corrections
 let hits = []         // { file, line }, lines counted from 0
 let found = new Set() // files with hits
 let visited = -1
 let typing = 0
 let asking = null
+let meant = { instead: '', suggestion: '' }
+let picked = false    // something was opened since the last search
 
-// search lights up lines, or finds them again after files have changed.
+// search lights up lines and lists the best files, or finds them again after
+// files have changed.
 async function search(text, again = false) {
   asking?.abort()
   query = text.trim()
-  if (!again) visited = -1
+  if (!again) { visited = -1; picked = false; hover(null); focus(null) }
   let total = 0
   if (query.length > 1) {
     asking = new AbortController()
     try {
       const answer = await getJSON('/v1/lines?q=' + encodeURIComponent(query), { signal: asking.signal })
       total = answer.total
+      words = answer.words
+      meant = answer
       hits = answer.hits.map(([id, line]) => ({ file: byID.get(id), line })).filter(hit => hit.file)
     } catch (err) {
       if (err.name === 'AbortError') return
@@ -594,11 +829,12 @@ async function search(text, again = false) {
     }
   } else {
     hits = []
+    words = []
   }
   found = new Set(hits.map(hit => hit.file))
-  const where = new Set(hits.map(hit => hit.file.repo)).size
-  if (!again || visited < 0) $('found').textContent = query.length < 2 ? '' : total ? `${count(total, 'line')} in ${count(where, 'repository', 'repositories')}` : 'No line says that'
+  if (!again || visited < 0) $('found').textContent = query.length < 2 ? '' : total ? count(total, 'line') : 'No line says that'
   statesOld = true
+  rail()
   wake()
 }
 
@@ -606,13 +842,13 @@ function visit(step) {
   if (!hits.length) return
   visited = visited < 0 && step < 0 ? hits.length - 1 : (visited + step + hits.length) % hits.length
   $('found').textContent = `${number.format(visited + 1)} of ${number.format(hits.length)}`
+  setView('wall')
   showLine(hits[visited].file, hits[visited].line + 1)
 }
 
 /* What the address asks for. Back, reload and bookmarks work. */
 
 let staying = false // the next change of the address moves nothing
-let shown = ''
 const go = (params, stay = false) => {
   const next = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString()
   staying = stay
@@ -620,63 +856,186 @@ const go = (params, stay = false) => {
   else location.hash = next
 }
 
-function render(move = true) {
+// address returns what is open.
+function address() {
   const wanted = new URLSearchParams(location.hash.slice(1))
   const repo = repos.find(r => String(r.id) === wanted.get('repo'))
-  const file = repo?.files.find(f => f.path === wanted.get('file'))
-  const line = Number(wanted.get('line')) || 0
-  if (move) shown = ''
-  $('panel').hidden = !repo
-  if (!repo) marked = null
-  if (file) filePanel(file)
-  else if (repo) repoPanel(repo)
+  const other = repos.find(r => String(r.id) === wanted.get('to'))
+  return {
+    repo,
+    file: repo?.files.find(f => f.path === wanted.get('file')),
+    pair: other && pairs.find(pair => pair.from === repo && pair.to === other),
+    line: Number(wanted.get('line')) || 0,
+    links: wanted.get('view') === 'links',
+  }
+}
+
+function render(move = true) {
+  const { repo, file, line, links } = address()
+  if (move) { shown = ''; picked = Boolean(repo) }
+  if (!file) marked = null
+  rail()
   if (!move) return wake()
-  if (file) showLine(file, line)
-  else if (repo) showRepo(repo)
-  else flyTo(everything())
+  setView(links ? 'links' : 'wall')
+  if (links || !repo) flyTo(everything())
+  else if (file) showLine(file, line)
+  else showRepo(repo)
 }
 window.addEventListener('hashchange', () => {
   render(!staying)
   staying = false
 })
 
-/* Panel */
+/* The rail says more about what is shown */
 
-const row = (label, note, onclick, colour) => h('button', { type: 'button', class: 'row', onclick },
-  colour ? h('i', { class: 'swatch', colour }) : [], h('span', {}, label), h('small', {}, note))
-const close = () => h('button', { type: 'button', class: 'close', onclick: () => go({}, true) }, 'Close')
-
-// fill shows a panel, and adds to it what has to be asked for.
-function fill(key, head, more) {
-  if (shown === key) return
-  shown = key
-  $('panel').replaceChildren(close(), ...head)
-  $('panel').scrollTop = 0
-  more().then(
-    rest => { if (shown === key) $('panel').append(...rest) },
-    err => { if (shown === key) $('panel').append(h('p', {}, 'Could not load the rest: ' + err.message)) })
+let shown = ''
+function rail() {
+  const { repo, file, pair, links } = address()
+  $('rail').classList.toggle('resting', !repo && query.length < 2)
+  if (query.length > 1 && !picked) resultRail()
+  else if (file) fileRail(file)
+  else if (pair) pairRail(pair)
+  else if (repo) repoRail(repo)
+  else if (links) linksRail()
+  else homeRail()
 }
 
-function repoPanel(repo) {
+const row = (title, more, note, onclick, before = []) => h('button', { type: 'button', class: 'row', onclick },
+  before, h('span', {}, title, more ? h('em', {}, more) : []), h('small', {}, note))
+
+// fill puts something new into the rail, and adds what has to be asked for.
+function fill(key, head, more = async () => []) {
+  if (shown === key) return
+  shown = key
+  const back = address().repo && query.length > 1 && picked ? [h('button', { type: 'button', class: 'back', onclick: () => { picked = false; rail() } }, `Back to results for ${query}`)] : []
+  $('rail').replaceChildren(...[back, ...head].flat(2))
+  $('rail').scrollTop = 0
+  more().then(
+    rest => { if (shown === key) $('rail').append(...rest.flat()) },
+    err => { if (shown === key) $('rail').append(h('p', {}, 'Could not load the rest: ' + err.message)) })
+}
+
+// thumb draws the beginning of a file as it looks from afar.
+function thumb(file) {
+  const canvas = h('canvas', { width: 60, height: 72, 'aria-hidden': 'true' })
+  const c = canvas.getContext('2d')
+  c.fillStyle = theme.raised
+  c.fillRect(0, 0, 60, 72)
+  c.fillStyle = theme.byLanguage ? languageColour(file.language) : ageColour(Math.max(.3, newness(present() - file.times[0])))
+  for (let i = 0; i < Math.min(file.ink.length, 32 * CELLS); i++) {
+    c.globalAlpha = Math.min(1, file.ink[i] / 120)
+    c.fillRect(4 + i % CELLS * 3.25, 4 + Math.floor(i / CELLS) * 2, 3.25, 1.5)
+  }
+  return canvas
+}
+const folderOf = file => file.path.split('/').slice(0, -1).join('/')
+const whereIs = file => file.repo.name + (folderOf(file) && '/' + folderOf(file))
+const fileRow = (file, note, onclick = () => go({ repo: file.repo.id, file: file.path })) =>
+  row(file.path.split('/').at(-1), whereIs(file), note, onclick, thumb(file))
+
+function homeRail() {
+  const latest = files.toSorted((a, b) => b.times[0] - a.times[0]).slice(0, 40)
+  if (!latest.length) return fill('empty', [])
+  const lines = files.reduce((sum, file) => sum + file.lines, 0)
+  const ages = h('div', { class: 'ages' })
+  ages.style.background = `linear-gradient(90deg in oklab, ${theme.age.join()})`
+  fill(`home ${latest[0].id} ${latest[0].times[0]} ${files.length} ${Math.floor(Date.now() / 60000)}`, [
+    h('p', {}, `${count(files.length, 'file')} in ${count(repos.length, 'repository', 'repositories')}, ${number.format(lines)} lines. ${theme.byLanguage ? 'Colour shows the language, brightness when a file last changed.' : 'Colour shows when a file last changed.'}`),
+    ages,
+    h('div', { class: 'scale' }, ['A year', '3 months', '3 weeks', '3 days', 'Now'].map(text => h('span', {}, text))),
+    h('h2', {}, 'Latest changes'),
+    latest.map(file => {
+      const button = fileRow(file, ago(file.times[0]))
+      button.classList.toggle('new', Boolean(file.flash) && performance.now() - file.flash < 60000)
+      return button
+    }),
+  ])
+}
+
+const pairRow = pair => row(pair.to.name, `used by ${pair.from.name}`, number.format(pair.count), () => go({ view: 'links', repo: pair.from.id, to: pair.to.id }))
+
+function linksRail() {
+  fill(`links ${pairs.length}`, [
+    h('p', {}, 'An arc leads from a repository to one it uses, where it is brightest. The thicker, the more endpoints and packages. Point at a name or an arc to follow it.'),
+    h('h2', {}, 'Strongest links'),
+    pairs.length ? pairs.slice(0, 40).map(pairRow) : h('p', {}, 'No repository calls an endpoint or imports a package of another one.'),
+  ])
+}
+
+function pairRail({ from, to, names, count: n }) {
+  const open = (file, line) => () => go({ repo: file.repo.id, file: file.path, line })
+  fill(`pair ${from.id} ${to.id} ${n}`, [
+    h('h1', {}, `${from.name} uses ${to.name}`),
+    h('p', {}, `${count(n, 'endpoint or package', 'endpoints and packages')}. Requests are matched by path, so a few may belong elsewhere.`),
+    [...names.values()].slice(0, 120).map(link => [
+      h('h2', {}, link.name),
+      fileRow(link.from, 'uses it', open(link.from, link.fromLine)),
+      fileRow(link.to, 'has it', open(link.to, link.toLine)),
+    ]).flat(),
+  ])
+}
+
+// marks returns text with the words looked for marked.
+function marks(text) {
+  const parts = []
+  const lower = text.toLowerCase()
+  let at = 0
+  while (at < text.length) {
+    const next = words.map(word => [lower.indexOf(word, at), word.length]).filter(([i]) => i >= 0).sort((a, b) => a[0] - b[0])[0]
+    if (!next) break
+    parts.push(text.slice(at, next[0]), h('mark', {}, text.slice(next[0], next[0] + next[1])))
+    at = next[0] + next[1]
+  }
+  return [...parts, text.slice(at)]
+}
+
+function resultRail() {
+  const again = text => h('button', { type: 'button', class: 'word', onclick: () => { $('query').value = text; search(text) } }, text)
+  fill(`results ${query} ${hits.length}`, [
+    meant.instead ? h('p', {}, 'No code says that exactly. Searched for ', h('span', { class: 'word' }, meant.instead), ' instead.') : [],
+    meant.suggestion ? h('p', {}, 'Did you mean ', again(meant.suggestion), '?') : [],
+  ], async () => {
+    const results = await getJSON('/v1/search?limit=20&q=' + encodeURIComponent(query))
+    const seen = new Set()
+    const rest = (results || []).flatMap(result => {
+      const file = byID.get(result.doc_id)
+      if (!file || seen.has(file)) return []
+      seen.add(file)
+      const lines = result.content.replaceAll('\t', '    ').split('\n')
+      const first = Math.max(0, lines.findIndex(line => words.some(word => line.toLowerCase().includes(word))))
+      return h('button', { type: 'button', class: 'result', onclick: () => go({ repo: file.repo.id, file: file.path, line: result.line + first }) },
+        file.path.split('/').at(-1), h('em', {}, h('bdi', {}, whereIs(file))),
+        h('pre', {}, lines.slice(first, first + 3).map(line => h('div', {}, marks(line.trimEnd() || ' ')))))
+    })
+    return [h('h2', {}, rest.length ? 'Best files' : 'Nothing found'), ...rest]
+  })
+}
+
+function repoRail(repo) {
   const languages = new Map()
   for (const file of repo.files) languages.set(file.language, (languages.get(file.language) || 0) + file.lines)
   const latest = repo.files.toSorted((a, b) => b.times[0] - a.times[0]).slice(0, 8)
   const lines = repo.files.reduce((sum, file) => sum + file.lines, 0)
-  const openFile = path => () => go({ repo: repo.id, file: path })
-  fill(`repo ${repo.id} ${lines} ${latest[0]?.times[0]}`, [
+  const [uses, usedBy] = [pairs.filter(pair => pair.from === repo), pairs.filter(pair => pair.to === repo)]
+  const list = (title, own, side) => (own.length ? [h('h2', {}, title), ...own.slice(0, 12).map(pair =>
+    row(pair[side].name, '', count(pair.count, 'link'), () => go({ view: 'links', repo: pair.from.id, to: pair.to.id })))] : [])
+  fill(`repo ${repo.id} ${lines} ${latest[0]?.times[0]} ${pairs.length}`, [
     h('h1', {}, repo.name),
     h('p', {}, repo.path),
     h('p', {}, `${count(repo.files.length, 'file')}, ${count(lines, 'line')}`),
     repo.status === 'failed' ? h('p', { role: 'alert' }, 'The last indexing failed. Try again below.') : [],
-    h('h2', {}, 'Changed last'),
-    latest.map(file => row(file.path, ago(file.times[0]), openFile(file.path))),
+    list('Uses', uses, 'to'),
+    list('Used by', usedBy, 'from'),
+    h('h2', {}, 'Latest changes'),
+    latest.map(file => fileRow(file, ago(file.times[0]))),
     h('h2', {}, 'Languages'),
     [...languages].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, n]) =>
       h('div', { class: 'row' }, h('i', { class: 'swatch', colour: languageColour(name) }), h('span', {}, name || 'Other files'), h('small', {}, count(n, 'line')))),
-  ].flat(), async () => {
+  ], async () => {
     const hubs = await getJSON(`/v1/repos/${repo.id}/hubs`)
+    const open = path => () => go({ repo: repo.id, file: path })
     return [
-      ...(hubs.length ? [h('h2', {}, 'Most connected files'), ...hubs.slice(0, 8).map(hub => row(hub.path, count(hub.links, 'link'), openFile(hub.path)))] : []),
+      ...(hubs.length ? [h('h2', {}, 'Most connected files'), ...hubs.slice(0, 8).map(hub => row(hub.path, '', count(hub.links, 'link'), open(hub.path)))] : []),
       h('div', { class: 'actions' },
         h('button', { type: 'button', onclick: event => reindex(repo, event.currentTarget) }, 'Index again'),
         h('button', { type: 'button', onclick: () => askRemove(repo) }, 'Remove')),
@@ -684,23 +1043,25 @@ function repoPanel(repo) {
   })
 }
 
-function filePanel(file) {
+function fileRail(file) {
   const { repo } = file
-  const cross = [...(connections.get(file.id)?.values() || [])].flat()
+  const cross = crossLinks(file)
   fill(`file ${file.id} ${file.hash} ${cross.length}`, [
+    h('button', { type: 'button', class: 'back', onclick: () => go({ repo: repo.id }) }, repo.name),
     h('h1', {}, file.path.split('/').at(-1)),
-    h('p', {}, file.path),
+    h('p', {}, folderOf(file)),
     h('p', {}, `${count(file.lines, 'line')}, changed ${ago(file.times[0])}, ${count(file.times.length, 'time')} in all`),
-    row(repo.name, 'Show repository', () => go({ repo: repo.id })),
   ], async () => {
-    const links = await getJSON(`/v1/repos/${repo.id}/links?path=${encodeURIComponent(file.path)}`)
+    const links = await linksOf(file)
     const list = (title, entries) => (entries.length ? [h('h2', {}, title), ...entries] : [])
-    const inside = entries => entries.slice(0, 40).map(link => row(link.path, link.kind, () => go({ repo: repo.id, file: link.path })))
-    const outside = cross.filter(link => byID.has(link.to)).slice(0, 40).map(link => {
+    const byPath = new Map(repo.files.map(f => [f.path, f]))
+    const how = { imports: 'imported', references: 'called' }
+    const inside = entries => entries.filter(link => byPath.has(link.path)).slice(0, 40).map(link => fileRow(byPath.get(link.path), how[link.kind] || count(link.times, 'time')))
+    const outside = cross.slice(0, 40).map(link => {
       const target = byID.get(link.to)
-      return row(`${target.repo.name}/${target.path}`, `${link.uses ? 'calls' : 'called by'}: ${link.name}`, () => go({ repo: target.repo.id, file: target.path, line: link.line }))
+      return row(link.name, `${target.repo.name}/${target.path}`, link.uses ? 'has it' : 'uses it', () => go({ repo: target.repo.id, file: target.path, line: link.line }), thumb(target))
     })
-    const all = [...list('In other repositories', outside), ...list('Uses', inside(links.uses)), ...list('Used by', inside(links.usedBy))]
+    const all = [...list('In other repositories', outside), ...list('Uses', inside(links.uses)), ...list('Used by', inside(links.usedBy)), ...list('Often changed together', inside(links.together))]
     return all.length ? all : [h('h2', {}, 'No links'), h('p', {}, 'Relith knows no file that uses this one or is used by it.')]
   })
 }
@@ -768,23 +1129,60 @@ stage.addEventListener('pointermove', event => {
       zoomBy(apart(place) / Math.max(1, apart(before)), (place.x + others[0].x) / 2, (place.y + others[0].y) / 2)
     }
     const share = pointers.size
-    camera = { ...camera, x: camera.x - (place.x - before.x) / camera.zoom / share, y: camera.y - (place.y - before.y) / camera.zoom / share }
     stage.classList.toggle('dragging', travelled > 4)
-    $('tip').hidden = true
+    hover(null)
+    if (view === 'wall') camera = { ...camera, x: camera.x - (place.x - before.x) / camera.zoom / share, y: camera.y - (place.y - before.y) / camera.zoom / share }
     return wake()
   }
   const tag = onTag(place.x, place.y)
-  const under = camera.zoom < READING && fileAt(repos, ...point(place.x, place.y), world.band)
-  stage.classList.toggle('pointing', Boolean(tag || under?.repo))
   if (tags.length) wake()
-  tip(under, place)
+  if (moving) return
+  if (view === 'links') {
+    const { repo, pair } = linkAt(place.x, place.y)
+    stage.classList.toggle('pointing', Boolean(repo || pair))
+    if (focused?.repo !== repo || focused?.pair !== pair) focus(repo, pair)
+    hover(pair && { pair })
+    return
+  }
+  const under = fileAt(repos, ...point(place.x, place.y))
+  const close = under.file && under.file.scale * camera.zoom >= READING
+  stage.classList.toggle('pointing', Boolean(tag || (under.repo && !close)))
+  hover(under.repo && !close ? under : null)
 })
-function tip(under, place) {
-  $('tip').hidden = !under?.repo
-  if (!under?.repo) return
-  const { repo, file } = under
-  $('tip').textContent = file ? `${repo.name}/${file.path}, changed ${ago(lastChange(file) ?? file.times[0])}` : `${repo.name}, ${count(repo.files.length, 'file')}`
-  $('tip').style.transform = `translate(${Math.max(4, Math.min(place.x + 14, width - $('tip').offsetWidth - 8))}px, ${Math.min(place.y + 18, height - 32)}px)`
+
+/* What is under the pointer */
+
+let hovered = null
+let resting = 0
+function hover(under) {
+  const same = under && hovered?.file === under.file && hovered?.repo === under.repo && hovered?.pair === under.pair
+  hovered = under || null
+  if (!same) {
+    clearTimeout(resting)
+    if (view === 'wall') focus(null)
+    if (under?.file) resting = setTimeout(() => { focusFile(under.file); textOf(under.file) }, 130)
+  }
+  showTip()
+}
+
+// showTip tells what the pointer is on, with the code around that line.
+function showTip() {
+  $('tip').hidden = !hovered || !pointer
+  if ($('tip').hidden) return
+  const { repo, file, line, pair } = hovered
+  if (pair) $('tip').replaceChildren(h('p', {}, `${pair.from.name} uses ${pair.to.name}`), h('p', {}, count(pair.count, 'endpoint or package', 'endpoints and packages')))
+  else if (!file) $('tip').replaceChildren(h('p', {}, repo.name), h('p', {}, count(repo.files.length, 'file')))
+  else {
+    const text = texts.get(file)
+    const from = Math.max(0, Math.min((line || 1) - 5, file.lines - 9))
+    const lines = text ? text.slice(from, from + 9) : []
+    const indent = Math.min(...lines.filter(l => l.trim()).map(l => l.search(/\S/)), 40)
+    $('tip').replaceChildren(h('p', {}, file.path), h('p', {}, `${repo.name}, changed ${ago(lastChange(file) ?? file.times[0])}`),
+      lines.length ? h('pre', {}, lines.map((l, i) => h('div', { class: from + i + 1 === line ? 'here' : '' }, l.slice(indent, indent + 74)))) : '')
+  }
+  const box = $('tip')
+  const beside = pointer.x + 18 + box.offsetWidth < width ? pointer.x + 18 : pointer.x - 18 - box.offsetWidth
+  box.style.transform = `translate(${Math.max(0, beside)}px, ${Math.max(0, Math.min(pointer.y + 18, height - box.offsetHeight - 4))}px)`
 }
 for (const type of ['pointerup', 'pointercancel']) {
   stage.addEventListener(type, event => {
@@ -796,16 +1194,22 @@ for (const type of ['pointerup', 'pointercancel']) {
 function press({ x, y }) {
   const tag = onTag(x, y)
   if (tag) return go({ repo: tag.target.repo.id, file: tag.target.path, line: tag.line })
-  const { repo, file, line } = fileAt(repos, ...point(x, y), world.band)
-  $('tip').hidden = true
-  if (file) go({ repo: repo.id, file: file.path, line }, camera.zoom >= READING)
+  hover(null)
+  if (view === 'links') {
+    const { repo, pair } = linkAt(x, y)
+    return go({ view: 'links', repo: pair?.from.id ?? repo?.id, to: pair?.to.id })
+  }
+  const { repo, file, line } = fileAt(repos, ...point(x, y))
+  const close = file && file.scale * camera.zoom >= READING
+  if (file) go({ repo: repo.id, file: file.path, line }, close)
   else if (repo) go({ repo: repo.id })
+  if (close) { marked = { file, line }; wake() }
 }
-stage.addEventListener('pointerleave', () => { pointer = null; $('tip').hidden = true })
+stage.addEventListener('pointerleave', () => { hover(null); focus(null); pointer = null })
 stage.addEventListener('wheel', event => {
   event.preventDefault()
   const { x, y } = at(event)
-  $('tip').hidden = true
+  hover(null)
   zoomBy(Math.exp(-event.deltaY * (event.deltaMode ? 16 : 1) * (event.ctrlKey ? .01 : .0018)), x, y)
 }, { passive: false })
 stage.addEventListener('keydown', event => {
@@ -813,7 +1217,7 @@ stage.addEventListener('keydown', event => {
   const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[event.key] || [0, 0]
   if (event.key === '+' || event.key === '=') zoomBy(1.4)
   else if (event.key === '-') zoomBy(1 / 1.4)
-  else if (dx || dy) {
+  else if ((dx || dy) && view === 'wall') {
     event.preventDefault()
     flight = null
     camera = { ...camera, x: camera.x + dx, y: camera.y + dy }
@@ -822,6 +1226,7 @@ stage.addEventListener('keydown', event => {
 })
 
 $('home').onclick = () => go({})
+for (const button of $('views').children) button.onclick = () => go({ view: button.dataset.view === 'links' ? 'links' : '' })
 $('query').addEventListener('input', () => {
   endReplay()
   clearTimeout(typing)
@@ -858,10 +1263,9 @@ function resize() {
     canvas.width = width * density
     canvas.height = height * density
   }
-  if (Math.abs(Math.log(width / Math.max(1, height) / shape)) > .25 && files.length) {
+  if (files.length && (width !== built[0] || height !== built[1])) {
     remember()
     build(home)
-    if (!home) render()
   } else if (home) camera = everything()
   countWeeks()
   wake()
@@ -878,13 +1282,15 @@ async function start() {
   try { saved = localStorage.getItem('theme') } catch { /* storage may be off */ }
   setTheme(saved in THEMES ? saved : 'Aurora')
   resize()
+  setView('wall')
   await document.fonts.load('400 12px "Martian Mono"')
   changedAt = (await getJSON('/v1/changes')).time
   await loadWall()
   say(files.length ? '' : empty())
   new ResizeObserver(resize).observe(stage)
-  if (location.hash.length > 1) render()
-  else if (files.length && !calm.matches) replay()
+  render()
+  if (location.hash.length > 1) return setTimeout(watch, 1500)
+  if (files.length && !calm.matches) replay()
   setTimeout(watch, 1500)
 }
 start().catch(err => say('The wall cannot be shown: ' + err.message))

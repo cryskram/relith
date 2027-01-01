@@ -12,21 +12,25 @@
 <body>
   <header>
     <button type="button" id="home" aria-label="Relith, show everything">relith</button>
-    <input id="query" type="search" placeholder="Type to light up every line that says it" aria-label="Search every line of code" autocomplete="off" spellcheck="false">
+    <input id="query" type="search" placeholder="Search all code, typos are fine" aria-label="Search all code" autocomplete="off" spellcheck="false">
     <p id="found" role="status"></p>
-    <button type="button" id="latest" hidden></button>
-    <button type="button" id="follow" aria-pressed="false" title="Fly to files as they change">Follow changes</button>
+    <div id="views" role="group" aria-label="View">
+      <button type="button" data-view="wall">Code</button>
+      <button type="button" data-view="links">Links</button>
+    </div>
+    <button type="button" id="follow" aria-pressed="false" title="Fly to files as they change">Follow</button>
     <div id="themes" role="group" aria-label="Colours"></div>
   </header>
 
   <main>
     <canvas id="wall"></canvas>
-    <canvas id="text" tabindex="0" aria-label="Every line of every indexed file, side by side. Repositories can be opened with the buttons that follow; search finds lines."></canvas>
+    <canvas id="text" tabindex="0" aria-label="Every indexed file as a tile of code, grouped by folder and repository. Repositories can be opened with the buttons that follow; search finds lines."></canvas>
     <div id="names"></div>
-    <aside id="panel" hidden></aside>
     <p id="message" role="status">Reading your code</p>
     <div id="tip" hidden></div>
   </main>
+
+  <aside id="rail"></aside>
 
   <footer>
     <canvas id="weeks"></canvas>

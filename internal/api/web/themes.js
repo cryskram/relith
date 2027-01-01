@@ -3,7 +3,7 @@
 export const THEMES = {
   Aurora: {
     paper: '#08070d', raised: '#1d1a2a', line: '#383348', ink: '#f6f0fa', dim: '#958da6', accent: '#5ef2c2',
-    age: ['#241f33', '#4b3a86', '#a24cb8', '#ff8da1', '#fff4ea'], keyword: '#d487e8', string: '#ff9fae', number: '#8fb4ff',
+    age: ['#2b2933', '#3b3357', '#8a46b5', '#ff7f9f', '#fff3e8'], keyword: '#d487e8', string: '#ff9fae', number: '#8fb4ff',
   },
   Languages: {
     paper: '#08090a', raised: '#1c1e21', line: '#383b40', ink: '#f4f6f8', dim: '#8d949c', accent: '#ffffff',
