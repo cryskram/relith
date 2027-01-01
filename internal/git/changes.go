@@ -1,7 +1,9 @@
 package git
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -46,4 +48,48 @@ func ModifiedFiles(ctx context.Context, workdir string) (map[string]bool, error)
 		}
 	}
 	return files, nil
+}
+
+// Together is a file that changed in the same commits as another one.
+type Together struct {
+	Path  string
+	Times int
+}
+
+const (
+	// maxTogether is the number of files above which a commit says nothing about
+	// which of them belong together.
+	maxTogether = 25
+	// maxTogetherCommits is how far ChangedWith looks back.
+	maxTogetherCommits = 200
+)
+
+// ChangedWith returns the files that changed together with path, most often
+// first, and in how many commits path changed, leaving out very large ones.
+func ChangedWith(ctx context.Context, workdir, path string) (files []Together, commits int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, countTimeout)
+	defer cancel()
+	out, err := run(ctx, workdir, "-c", "core.quotepath=off", "log", "--full-diff", "--relative", "--no-merges", "--no-renames",
+		"--name-only", "-n", strconv.Itoa(maxTogetherCommits), "--pretty=tformat:%x1e", "--", path)
+	if err != nil {
+		return nil, 0, err
+	}
+	times := map[string]int{}
+	for _, commit := range strings.Split(out, "\x1e") {
+		names := strings.FieldsFunc(commit, func(r rune) bool { return r == '\n' })
+		if len(names) == 0 || len(names) > maxTogether {
+			continue
+		}
+		commits++
+		for _, name := range names {
+			if name != path {
+				times[name]++
+			}
+		}
+	}
+	for name, n := range times {
+		files = append(files, Together{name, n})
+	}
+	slices.SortFunc(files, func(a, b Together) int { return cmp.Or(cmp.Compare(b.Times, a.Times), strings.Compare(a.Path, b.Path)) })
+	return files, commits, nil
 }

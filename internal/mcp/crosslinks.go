@@ -79,13 +79,19 @@ func (s *Server) writeConnectedRepos(ctx context.Context, sb *strings.Builder, r
 	return nil
 }
 
-// symbolLinks returns the links between repositories that belong to a
-// definition: requests in its body, and those to an endpoint that it handles.
-func (s *Server) symbolLinks(ctx context.Context, name string, defs, body []place) ([]indexer.CrossLink, func(indexer.End) bool, error) {
+// symbolEnds tells which ends of links between repositories belong to a
+// definition: requests in its body, and endpoints that it handles.
+func (s *Server) symbolEnds(ctx context.Context, name string, defs, body []place) (func(indexer.End) bool, error) {
 	inBody := map[[2]int64]bool{}
 	for _, p := range body {
 		inBody[[2]int64{p.docID, p.line}] = true
 	}
+	handled, err := s.handledBy(ctx, name, defs)
+	return func(e indexer.End) bool { return inBody[[2]int64{e.DocID, e.Line}] || handled(e) }, err
+}
+
+// handledBy tells which endpoints are handled by the definitions of a name.
+func (s *Server) handledBy(ctx context.Context, name string, defs []place) (func(indexer.End) bool, error) {
 	handled := map[[2]int64]bool{} // endpoints declared right above, by an annotation
 	repos := map[string]bool{}
 	for _, def := range defs {
@@ -95,23 +101,20 @@ func (s *Server) symbolLinks(ctx context.Context, name string, defs, body []plac
 			WHERE c.doc_id = ?1 AND c.line <= ?2 AND c.handler = '' AND NOT EXISTS (
 				SELECT 1 FROM symbols x WHERE x.doc_id = ?1 AND x.line >= c.line AND x.line < ?2)`, def.docID, def.line)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for rows.Next() {
 			var line int64
 			if err := rows.Scan(&line); err != nil {
-				return nil, nil, errors.Join(err, rows.Close())
+				return nil, errors.Join(err, rows.Close())
 			}
 			handled[[2]int64{def.docID, line}] = true
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	here := func(e indexer.End) bool {
-		at := [2]int64{e.DocID, e.Line}
-		return handled[at] || inBody[at] || (e.Handler == name && repos[e.Repo])
-	}
-	links, err := indexer.CrossLinks(ctx, s.db)
-	return links, here, err
+	return func(e indexer.End) bool {
+		return handled[[2]int64{e.DocID, e.Line}] || (e.Handler == name && repos[e.Repo])
+	}, nil
 }

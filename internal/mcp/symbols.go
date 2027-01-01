@@ -23,6 +23,9 @@ const (
 	maxMentionChunks = 10000 // pieces of code read to find mentions
 )
 
+// subtype is the kind of a mention that makes a type a subtype.
+const subtype = "subtype"
+
 // place is a line of an indexed file.
 type place struct {
 	docID     int64
@@ -187,14 +190,36 @@ func (s *Server) describeSymbol(ctx context.Context, repo db.Repository, name, k
 	if len(defs)+len(calls)+len(mentions) == 0 {
 		return "", nil, nil
 	}
+	if len(defs) == 1 {
+		if err := s.writeCallees(ctx, &sb, defs[0]); err != nil {
+			return "", nil, err
+		}
+	}
 	if err := s.writeCalls(ctx, &sb, calls, maxCalls); err != nil {
 		return "", nil, err
 	}
-	links, here, err := s.symbolLinks(ctx, name, defs, shown)
+	links, err := indexer.CrossLinks(ctx, s.db)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := s.writeReached(ctx, &sb, defs, links); err != nil {
+		return "", nil, err
+	}
+	here, err := s.symbolEnds(ctx, name, defs, shown)
 	if err != nil {
 		return "", nil, err
 	}
 	writeRepoLinks(&sb, links, here, maxRepoLinks)
+	subtypes := slices.DeleteFunc(slices.Clone(mentions), func(p place) bool { return p.kind != subtype })
+	mentions = slices.DeleteFunc(mentions, func(p place) bool { return p.kind == subtype })
+	if len(subtypes) > 0 {
+		sb.WriteString("\nExtended, implemented or embedded by")
+		best := subtypes[:min(len(subtypes), maxCalls)]
+		writeCut(&sb, len(best), len(subtypes))
+		if err := s.writeUses(ctx, &sb, best); err != nil {
+			return "", nil, err
+		}
+	}
 	if len(mentions) > 0 {
 		sb.WriteString("\nOther mentions (text matches, such as a function passed as a value, a type or a comment)")
 		best := mentions[:min(len(mentions), maxMentions)]
@@ -326,24 +351,9 @@ func (s *Server) writeDefinitions(ctx context.Context, sb *strings.Builder, repo
 // last line that this covers. A member is stored in one piece with its class, so
 // it ends where the next one starts, except in Python.
 func (s *Server) source(ctx context.Context, def place) (text string, firstLine, lastLine int64, err error) {
-	python := isPython(def)
-	start, lines, err := s.code(ctx, def, python)
-	first := int(def.line - start)
+	start, lines, first, end, err := s.extent(ctx, def)
 	if err != nil || first >= len(lines) {
 		return "(source is not in the index)\n", def.line, def.line, err
-	}
-	end := len(lines)
-	if python {
-		end = first + pythonBody(lines[first:])
-	} else if !hasMembers[def.kind] {
-		var next int64
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(line), 0) FROM symbols WHERE doc_id = ? AND line > ?`,
-			def.docID, def.line).Scan(&next); err != nil {
-			return "", 0, 0, err
-		}
-		if next > 0 {
-			end = min(end, int(next-start))
-		}
 	}
 	from := first
 	for from > 0 && first-from < maxSourceLines/2 && isComment(lines[from-1]) {
@@ -358,6 +368,28 @@ func (s *Server) source(ctx context.Context, def place) (text string, firstLine,
 		text += fmt.Sprintf("(cut; read lines %d-%d with get_file_content)\n", int(start)+cut, int(start)+end-1)
 	}
 	return text, start + int64(from), start + int64(cut) - 1, nil
+}
+
+// extent returns the lines of code around a declaration, which start at line
+// start of the file, and where in them it begins and ends.
+func (s *Server) extent(ctx context.Context, def place) (start int64, lines []string, first, end int, err error) {
+	python := isPython(def)
+	start, lines, err = s.code(ctx, def, python)
+	first, end = int(def.line-start), len(lines)
+	if err != nil || first >= len(lines) {
+		return start, lines, first, end, err
+	}
+	if python {
+		end = first + pythonBody(lines[first:])
+	} else if !hasMembers[def.kind] {
+		var next int64
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MIN(line), 0) FROM symbols WHERE doc_id = ? AND line > ?`,
+			def.docID, def.line).Scan(&next)
+		if next > 0 {
+			end = min(end, int(next-start))
+		}
+	}
+	return start, lines, first, end, err
 }
 
 // code returns the piece of code that p is in, or the whole file, and the line
@@ -470,23 +502,27 @@ func (s *Server) writeCalls(ctx context.Context, sb *strings.Builder, calls []pl
 // writeUses prints places with the declaration each one is in and its code.
 func (s *Server) writeUses(ctx context.Context, sb *strings.Builder, uses []place) error {
 	for _, p := range uses {
-		in, err := s.enclosing(ctx, p)
+		symbol, ok, err := s.enclosing(ctx, p)
 		if err != nil {
 			return err
+		}
+		in := "at top level"
+		if ok {
+			in = "in " + symbol.name
 		}
 		fmt.Fprintf(sb, "%s %s: %s\n", p, in, s.searcher.LineText(ctx, p.docID, p.line, p.col))
 	}
 	return nil
 }
 
-// enclosing names the closest symbol at or above a line. Code outside of
+// enclosing returns the closest symbol at or above a line. Code outside of
 // declarations is stored in pieces without symbols, so a symbol only counts if
 // it is in the same piece as the line or, in Python, if its body reaches it.
-func (s *Server) enclosing(ctx context.Context, p place) (string, error) {
+func (s *Server) enclosing(ctx context.Context, p place) (symbol place, ok bool, err error) {
 	python := isPython(p)
 	start, lines, err := s.code(ctx, p, python)
 	if err != nil {
-		return "", err
+		return place{}, false, err
 	}
 	above, err := s.places(ctx, `
 		SELECT `+placeColumns+`, x.kind
@@ -494,21 +530,21 @@ func (s *Server) enclosing(ctx context.Context, p place) (string, error) {
 		WHERE x.doc_id = ? AND x.line BETWEEN ? AND ?
 		ORDER BY x.line DESC, x.col DESC`, p.docID, start, p.line)
 	if err != nil {
-		return "", err
+		return place{}, false, err
 	}
 	for _, symbol := range above {
 		first := int(symbol.line - start)
 		if !python || first < len(lines) && first+pythonBody(lines[first:]) > int(p.line-start) {
-			return "in " + symbol.name, nil
+			return symbol, true, nil
 		}
 	}
-	return "at top level", nil
+	return place{}, false, nil
 }
 
 // mentions finds lines containing exactly name that are none of the known
 // places: code first, then comments, tests and prose. Files take turns, so that
 // a short list shows as many as possible. It reports whether it stopped before
-// the end of the index.
+// the end of the index. Lines that declare a subtype have that as their kind.
 func (s *Server) mentions(ctx context.Context, repoID int64, name string, known []place) (found []place, more bool, err error) {
 	type position struct{ docID, line int64 }
 	seen := make(map[position]bool, len(known))
@@ -516,6 +552,10 @@ func (s *Server) mentions(ctx context.Context, repoID int64, name string, known 
 		seen[position{p.docID, p.line}] = true
 	}
 	word, err := regexp.Compile(`(^|[^\pL\pN_])` + regexp.QuoteMeta(name) + `($|[^\pL\pN_])`)
+	if err != nil {
+		return nil, false, err
+	}
+	isSubtype, err := subtypeOf(name)
 	if err != nil {
 		return nil, false, err
 	}
@@ -561,6 +601,10 @@ func (s *Server) mentions(ctx context.Context, repoID int64, name string, known 
 			}
 			seen[key] = true
 			p.col = int64(at[0]) + 1
+			p.kind = ""
+			if code && isSubtype(p, line) {
+				p.kind = subtype
+			}
 			kind := kindOfLine{p.docID, 2*boolInt(isTestPath(p.path)) + 4*boolInt(!code) + boolInt(isComment(line))}
 			order[key] = [2]int{kind.order, inFile[kind]}
 			inFile[kind]++

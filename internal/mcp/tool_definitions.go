@@ -12,7 +12,7 @@ func toolDefinitions() []Tool {
 	return []Tool{
 		{
 			Name:        "search_code",
-			Description: "Find code and saved notes by words. Start here for \"where is X\" and \"how does X work\". Returns the best matching files, each with an excerpt and its line number, and notes that match. Files with every word in one place come first, then files with some of the words, marked partial. Matches words and word beginnings, not meaning, so use words the code would use. For a known function or type name use find_symbol.",
+			Description: "Find code and saved notes by words. Start here for \"where is X\" and \"how does X work\". Returns the best matching files, each with an excerpt and its line number, and notes that match. Files with every word in one place come first, then files with some of the words, marked partial. Forgives typing errors and finds words inside names, but does not know synonyms, so use words the code would use. For a known function or type name use find_symbol.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -28,7 +28,7 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "find_symbol",
-			Description: "Look up a function, method, class, type or constant by name, in all repositories at once: its source, every call with the function it is in, other mentions, such as a function passed as a value, and code in other repositories that calls its HTTP endpoint. Use it to see who uses something before you change it. If no symbol has this name, lists those that start with it. Matches names, not types: calls of another symbol with the same name are listed too.",
+			Description: "Look up a function, method, class, type or constant by name, in all repositories at once: its source, every call with the function it is in, what calls those functions, what it calls itself, its subtypes, other mentions, and code in other repositories that calls its HTTP endpoint. Use it to see what a change may break. If no symbol has this name, shows or lists similar ones. Matches names, not types: calls of another symbol with the same name are listed too.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {
@@ -58,7 +58,7 @@ func toolDefinitions() []Tool {
 		},
 		{
 			Name:        "get_file_outline",
-			Description: "See what a file contains and what it is connected to, without reading it: its symbols with line numbers, the files it uses, the files that use it, with the functions called, other repositories that call its HTTP endpoints or that it calls, and notes about it. Use to decide which lines to read, or what a change to the file may affect.",
+			Description: "See what a file contains and is connected to without reading it: its symbols with line numbers, the files it uses, the files that use it, with the functions called, files that often changed in the same commits, other repositories that call its HTTP endpoints or that it calls, and notes about it. Use to decide what to read, or what a change may affect.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"properties": {

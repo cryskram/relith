@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cryskram/relith/internal/git"
 	"github.com/cryskram/relith/internal/indexer"
 )
 
@@ -50,12 +51,38 @@ func (s *Server) handleGetFileOutline(ctx context.Context, params map[string]any
 			fmt.Fprintf(&sb, "%s (%s)\n", l.path, l.reason())
 		}
 	}
+	// Without git, or if it takes too long, the answer is useful without this.
+	if together, commits, err := git.ChangedWith(ctx, repo.Path, doc.Path); err == nil {
+		writeTogether(&sb, together, commits)
+	}
 	crossLinks, err := indexer.CrossLinks(ctx, s.db)
 	if err != nil {
 		return s.errorContent(err.Error())
 	}
 	writeRepoLinks(&sb, crossLinks, func(e indexer.End) bool { return e.DocID == doc.ID }, limit)
 	return s.textContent(sb.String() + s.notes(ctx, repo.ID, "", doc.ID))
+}
+
+const (
+	maxChangedWith = 8
+	// A file changed together with another one fewer times than this, or in a
+	// smaller share of its commits, may have done so by chance.
+	minChangedWith      = 3
+	minChangedWithShare = 4 // a quarter
+)
+
+func writeTogether(sb *strings.Builder, files []git.Together, commits int) {
+	often := slices.DeleteFunc(files, func(f git.Together) bool {
+		return f.Times < minChangedWith || f.Times*minChangedWithShare < commits
+	})
+	if len(often) == 0 {
+		return
+	}
+	fmt.Fprintf(sb, "\nOften changed in the same commit (this file changed in %d)", commits)
+	writeCut(sb, min(len(often), maxChangedWith), len(often))
+	for _, f := range often[:min(len(often), maxChangedWith)] {
+		fmt.Fprintf(sb, "%s (%d times)\n", f.Path, f.Times)
+	}
 }
 
 // link connects a file to another one.
