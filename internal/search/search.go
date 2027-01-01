@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -26,6 +27,8 @@ type Result struct {
 	Content    string  `json:"content"`
 	Score      float64 `json:"score"`
 	Partial    bool    `json:"partial,omitempty"` // only some of the words were found
+	// SearchedFor is the query with misspelled words corrected, if there were any.
+	SearchedFor string `json:"searched_for,omitempty"`
 }
 
 // Filters scope a search to a subset of indexed documents. Empty fields are
@@ -40,6 +43,9 @@ type Searcher struct {
 	db     *sql.DB
 	logger *slog.Logger
 	cfg    config.SearchConfig
+
+	mu    sync.Mutex
+	known *dictionary
 }
 
 func New(database *sql.DB, logger *slog.Logger, cfg config.SearchConfig) *Searcher {
@@ -59,9 +65,10 @@ func (s *Searcher) Search(ctx context.Context, query string, limit int) ([]Resul
 // predicates into the SQL so that LIMIT applies after filtering. Input that
 // merely looks like FTS5 syntax falls back to a plain-text search.
 //
-// If too few chunks contain every word of a plain query, chunks that lack only
-// filler words follow, then chunks containing some of the words, marked as
-// partial.
+// In a plain query, words that are nowhere in the index are corrected first. If
+// too few chunks contain every word, chunks that lack only filler words follow,
+// then those with words in the middle of a name, then chunks containing some of
+// the words, marked as partial.
 func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit int, filters Filters) ([]Result, error) {
 	if limit <= 0 {
 		limit = s.cfg.MaxResults
@@ -72,7 +79,7 @@ func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit in
 	type chunk struct{ document, index int64 }
 	seen := make(map[chunk]bool, limit)
 	results := []Result{}
-	err := EachPass(query, func(p Pass) (bool, error) {
+	err := s.eachPass(ctx, query, func(p Pass) (bool, error) {
 		found, err := s.run(ctx, p, limit, filters)
 		if err != nil {
 			return false, err
@@ -87,6 +94,30 @@ func (s *Searcher) SearchWithFilters(ctx context.Context, query string, limit in
 		return len(results) == limit, nil
 	})
 	return results, err
+}
+
+// eachPass is EachPass with what the words of the index add to it.
+func (s *Searcher) eachPass(ctx context.Context, query string, try func(Pass) (enough bool, err error)) error {
+	if !isPlainQuery(query) {
+		return EachPass(query, try)
+	}
+	corrected, err := s.correct(ctx, query)
+	if err != nil {
+		return err
+	}
+	inside := func(words []string) (string, error) {
+		d, err := s.dictionary(ctx)
+		if err != nil {
+			return "", err
+		}
+		return d.matchInside(words), nil
+	}
+	return eachPass(corrected, inside, func(p Pass) (bool, error) {
+		if corrected != query {
+			p.Query = corrected
+		}
+		return try(p)
+	})
 }
 
 // condition is the WHERE clause that p and filters amount to.
@@ -146,7 +177,7 @@ func (s *Searcher) read(ctx context.Context, p Pass, query string, args ...any) 
 
 	terms := usefulTerms(p.Words)
 	for rows.Next() {
-		r := Result{Partial: p.Partial}
+		r := Result{Partial: p.Partial, SearchedFor: p.Query}
 		if err := rows.Scan(&r.DocumentID, &r.ChunkIndex, &r.Line, &r.Content, &r.Path, &r.Language, &r.RepoID, &r.RepoName, &r.Score, &total); err != nil {
 			return nil, 0, fmt.Errorf("scan: %w", err)
 		}
@@ -173,7 +204,7 @@ type FileResult struct {
 // of the passes before it.
 func (s *Searcher) SearchFiles(ctx context.Context, query string, maxFiles int, filters Filters) (files []FileResult, total int, err error) {
 	seen := map[int64]bool{}
-	err = EachPass(query, func(p Pass) (bool, error) {
+	err = s.eachPass(ctx, query, func(p Pass) (bool, error) {
 		where, args := condition(p, filters)
 		order, orderArgs := s.order(p)
 		// The other columns come from the row with the minimum. The window counts

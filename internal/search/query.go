@@ -71,6 +71,7 @@ type Pass struct {
 	Match   string // FTS5 match expression
 	Words   string // the words it looks for
 	Partial bool   // it does not require every word that is not a filler word
+	Query   string // the query it stands for, if words were corrected
 }
 
 // EachPass calls try with one attempt after the other until one says that
@@ -80,6 +81,12 @@ type Pass struct {
 // tried as written, or as plain text if it turns out to be invalid. Code search
 // and saved notes share these rules.
 func EachPass(query string, try func(Pass) (enough bool, err error)) error {
+	return eachPass(query, nil, try)
+}
+
+// eachPass also tries the match expression that inside returns for the main
+// words, unless it is empty, before it settles for some of the words.
+func eachPass(query string, inside func(words []string) (string, error), try func(Pass) (enough bool, err error)) error {
 	match := buildMatchQuery(query)
 	if match == "" {
 		return nil
@@ -95,16 +102,32 @@ func EachPass(query string, try func(Pass) (enough bool, err error)) error {
 		return err
 	}
 	words, all := partialWords(query)
-	for i, operator := range []string{" AND ", " OR "} {
-		if len(words) <= i { // a single word is the same either way
-			return nil
-		}
-		enough, err := try(Pass{Match: joinWords(words, operator), Words: strings.Join(words, " "), Partial: !all || i > 0})
+	if len(words) > 0 { // a single word is the same as the whole query
+		enough, err := try(Pass{Match: joinWords(words, " AND "), Words: strings.Join(words, " "), Partial: !all})
 		if err != nil || enough {
 			return err
 		}
 	}
-	return nil
+	if inside != nil {
+		main := words
+		if len(main) == 0 {
+			main = usefulTerms(query)
+		}
+		match, err := inside(main)
+		if err != nil {
+			return err
+		}
+		if match != "" {
+			enough, err := try(Pass{Match: match, Words: strings.Join(main, " "), Partial: !all})
+			if err != nil || enough {
+				return err
+			}
+		}
+	}
+	if len(words) > 1 {
+		_, err = try(Pass{Match: joinWords(words, " OR "), Words: strings.Join(words, " "), Partial: true})
+	}
+	return err
 }
 
 func buildMatchQuery(input string) string {

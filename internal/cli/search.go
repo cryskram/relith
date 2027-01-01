@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"text/tabwriter"
@@ -51,7 +52,12 @@ Advanced:     relith search "auth AND (middleware OR interceptor)"`,
 			return nil
 		}
 
-		fmt.Printf("%d result(s) for %q:\n\n", len(results), args[0])
+		if corrected := results[0].SearchedFor; corrected != "" {
+			fmt.Printf("Some words of %q are in no indexed file. Searching for %q instead.\n\n", args[0], corrected)
+		} else if suggested := searcher.Suggest(cmd.Context(), args[0]); suggested != "" {
+			fmt.Printf("Did you mean %q? It is far more common.\n\n", suggested)
+		}
+		fmt.Printf("%d result(s) for %q:\n\n", len(results), cmp.Or(results[0].SearchedFor, args[0]))
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		for i, r := range results {
